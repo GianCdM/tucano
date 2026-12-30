@@ -5,6 +5,7 @@ import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
 import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, getRealtimeProvider, isRealtimeProvider, realtimeSecret, sanitizeProviderSettings } from './realtime'
+import { mentioned } from './context'
 import { DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings } from '../shared/realtime'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
@@ -4555,6 +4556,7 @@ const api: Handlers = {
     // so the receptionist speaks with the right context; from Settings, use the full visible team.
     let contextAgents = visibleAgents
     let activePlace: string | undefined
+    let inChannel = false
     if (!isDedicated && conv) {
       if (conv.kind === 'dm') {
         const dmAgent = visibleAgents.find((a) => a.id === conv.name)
@@ -4565,7 +4567,10 @@ const api: Handlers = {
       } else if (conv.kind === 'channel' && conv.name !== REALTIME_CONVERSATION_NAME) {
         const memberSet = new Set(conv.members)
         const channelAgents = visibleAgents.filter((a) => memberSet.has(a.id))
-        if (channelAgents.length > 0) contextAgents = channelAgents
+        if (channelAgents.length > 0) {
+          contextAgents = channelAgents
+          inChannel = true
+        }
         const topic = conv.topic?.trim() ? ` — ${conv.topic.trim()}` : ''
         activePlace = L('core.realtime.placeChannel', { name: `#${conv.name}${topic}` })
       }
@@ -4579,6 +4584,7 @@ const api: Handlers = {
       personName: ctx.person.name || s.workspaceName,
       personAbout: ctx.person.about,
       activePlace,
+      inChannel,
       recentTurns: resolvedCtx.recentTurns,
       maxHistoryChars: resolvedCtx.maxHistoryChars,
       agentDetail: resolvedCtx.agentDetail
@@ -4728,12 +4734,37 @@ const api: Handlers = {
 
       if (name === 'send_message') {
         const to = typeof args['to'] === 'string' ? args['to'] : ''
-        const text = typeof args['text'] === 'string' ? args['text'].trim() : ''
+        let text = typeof args['text'] === 'string' ? args['text'].trim() : ''
         if (!text) return { ok: false, error: 'Message text is required.' }
         const target = resolveTarget(to)
         if (!target) return { ok: false, error: `Agent or channel not found: ${to}` }
+        const targetConv = db.conversation(target.conversationId)
         if (db.conversationOwner(target.conversationId)?.archived) {
           return { ok: false, error: 'Target conversation is archived.' }
+        }
+        // In a channel no one answers a message that names no agent (with more than one person, the
+        // router stays out), so a request sent there without one went unanswered and Eco waited forever.
+        // The tool makes the call explicit: who answers is named here, or nothing is sent.
+        let called: Agent[] = target.agentId ? visibleAgents.filter((a) => a.id === target.agentId) : []
+        if (!target.agentId && targetConv?.kind === 'channel') {
+          const members = visibleAgents.filter((a) => targetConv.members.includes(a.id))
+          const roster = members.map((a) => `${a.name} (@${a.handle})`).join(', ')
+          if (!members.length) return { ok: false, error: `No message sent: ${target.targetName} has no agents to answer it.` }
+          const asked = Array.isArray(args['agents']) ? args['agents'].filter((v): v is string => typeof v === 'string' && !!v.trim()) : []
+          const unknown = asked.filter((raw) => !members.some((a) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
+          if (unknown.length) {
+            return { ok: false, error: `No message sent: ${unknown.join(', ')} is not in ${target.targetName}. Its agents: ${roster}.` }
+          }
+          called = members.filter((a) => asked.some((raw) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
+          for (const a of mentioned(text, members)) if (!called.includes(a)) called.push(a)
+          if (!called.length) {
+            return {
+              ok: false,
+              error: `No message sent: in ${target.targetName} an agent answers only when named, and none was. Its agents: ${roster}. Use the one the person named; otherwise pick by subject or ask the person, then call send_message again with agents.`
+            }
+          }
+          const missing = called.filter((a) => !mentioned(text, [a]).length)
+          if (missing.length) text = `${missing.map((a) => `@${a.handle}`).join(' ')} ${text}`
         }
         const messageId = randomUUID()
         bg(
@@ -4743,20 +4774,19 @@ const api: Handlers = {
           }),
           'realtimeSendMessage'
         )
+        const dispatched = called.length
+          ? called.map((a) => ({ messageId, conversationId: target.conversationId, targetName: target.targetName, agentId: a.id, agentName: a.name }))
+          : [{ messageId, conversationId: target.conversationId, targetName: target.targetName }]
         return {
           ok: true,
           output: {
             status: 'dispatched',
             messageId,
             conversationId: target.conversationId,
-            target: target.targetName
+            target: target.targetName,
+            ...(called.length ? { called: called.map((a) => a.name) } : {})
           },
-          dispatched: {
-            messageId,
-            conversationId: target.conversationId,
-            targetName: target.targetName,
-            ...(target.agentId ? { agentId: target.agentId } : {})
-          }
+          dispatched
         }
       }
 

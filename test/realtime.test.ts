@@ -289,14 +289,73 @@ describe('realtime RPC integration in core', () => {
     expect(readRes.ok).toBe(true)
     expect(readRes.output?.messages.some((m) => m.text === 'Contexto do canal pesquisa')).toBe(true)
 
-    const sendRes = await client.call<{ ok: boolean; dispatched?: { conversationId: string; targetName: string } }>('realtimeCallTool', {
+    // In a channel only a named agent answers (with more than one person the router stays out), so a
+    // request sent there without one was posted and answered by no one, while Eco said it was monitoring.
+    type SendRes = { ok: boolean; error?: string; output?: { called?: string[] }; dispatched?: Array<{ conversationId: string; targetName: string; agentId?: string; agentName?: string; messageId: string }> }
+    const noOne = await client.call<SendRes>('realtimeCallTool', {
       conversationId: grant.conversationId,
       name: 'send_message',
       args: { to: '#pesquisa', text: 'Pesquise o tema X' }
     })
-    expect(sendRes.ok).toBe(true)
-    expect(sendRes.dispatched?.conversationId).toBe(channelId)
-    expect(sendRes.dispatched?.targetName).toBe('#pesquisa')
+    expect(noOne.ok).toBe(false)
+    expect(noOne.error).toContain('has no agents')
+
+    const team = await client.call<Snapshot>('snapshot', {})
+    const [helper, other] = team.agents.filter((a) => a.kind !== 'tuca' && !a.archived)
+    expect(helper && other).toBeTruthy()
+    const teamId = await client.call<string>('createChannel', { name: 'time', agentIds: [helper!.id, other!.id] })
+    const teamGrant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: teamId })
+    expect(teamGrant.systemPrompt).toContain('Agentes deste canal')
+    expect(teamGrant.systemPrompt).toContain(helper!.name)
+
+    const unnamed = await client.call<SendRes>('realtimeCallTool', {
+      conversationId: teamId,
+      name: 'send_message',
+      args: { to: '#time', text: 'Faz um teste aqui no canal' }
+    })
+    expect(unnamed.ok).toBe(false)
+    expect(unnamed.error).toContain('none was')
+    expect(unnamed.error).toContain(`@${helper!.handle}`)
+
+    const stranger = await client.call<SendRes>('realtimeCallTool', {
+      conversationId: teamId,
+      name: 'send_message',
+      args: { to: '#time', text: 'Faz um teste', agents: ['Fulano'] }
+    })
+    expect(stranger.ok).toBe(false)
+    expect(stranger.error).toContain('Fulano is not in #time')
+
+    const named = await client.call<SendRes>('realtimeCallTool', {
+      conversationId: teamId,
+      name: 'send_message',
+      args: { to: '#time', text: 'Faz um teste aqui no canal', agents: [helper!.name] }
+    })
+    expect(named.ok).toBe(true)
+    expect(named.output?.called).toEqual([helper!.name])
+    expect(named.dispatched).toEqual([expect.objectContaining({ conversationId: teamId, targetName: '#time', agentId: helper!.id, agentName: helper!.name })])
+    // The request reaches the channel naming who answers, so it is called even when the router stays out.
+    await vi.waitFor(async () => {
+      const after = await client.call<Snapshot>('snapshot', {})
+      expect(after.messages.find((m) => m.id === named.dispatched![0]!.messageId)?.text).toBe(`@${helper!.handle} Faz um teste aqui no canal`)
+    })
+
+    // A handle already in the text counts as named, and is not written twice.
+    const inText = await client.call<SendRes>('realtimeCallTool', {
+      conversationId: teamId,
+      name: 'send_message',
+      args: { to: '#time', text: `@${other!.handle} e mais um teste` }
+    })
+    expect(inText.ok).toBe(true)
+    expect(inText.dispatched?.map((d) => d.agentId)).toEqual([other!.id])
+
+    // A DM is its agent's: nothing to name.
+    const dm = await client.call<SendRes>('realtimeCallTool', {
+      conversationId: teamId,
+      name: 'send_message',
+      args: { to: `@${helper!.handle}`, text: 'Oi' }
+    })
+    expect(dm.ok).toBe(true)
+    expect(dm.dispatched).toEqual([expect.objectContaining({ agentId: helper!.id })])
 
     // Clearing key removes it from Secrets
     const cleared = await client.call<RealtimeConfigView>('realtimeConfigure', {

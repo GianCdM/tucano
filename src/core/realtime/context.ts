@@ -11,6 +11,8 @@ export interface BuildRealtimeContextInput {
   personName?: string
   personAbout?: string
   activePlace?: string
+  // The agents are the members of the channel the call is in: said so, since only a named one answers there.
+  inChannel?: boolean
   recentTurns: number
   maxHistoryChars: number
   agentDetail: VoiceAgentDetail
@@ -98,7 +100,7 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       L('core.realtime.systemPromptBase'),
       [who, about].filter(Boolean).join(' '),
       where,
-      L('core.realtime.teamHeader'),
+      L(input.inChannel ? 'core.realtime.channelAgentsHeader' : 'core.realtime.teamHeader'),
       team
     ]
       .filter(Boolean)

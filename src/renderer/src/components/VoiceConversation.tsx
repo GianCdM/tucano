@@ -40,8 +40,27 @@ export function mergeTranscript(
   return [...prev, { id: nextId(), role: ev.role, text: ev.text, final: ev.final }]
 }
 
-interface PendingAgentRun extends RealtimeDispatchedRun {
+export interface PendingAgentRun extends RealtimeDispatchedRun {
   dispatchedAt: number
+  told?: 'not_started' | 'slow' // the one heads-up already given while waiting
+}
+
+// How long a called agent may take to start before Eco says nobody picked the request up, and how long
+// it may work before Eco says once that it's still on it. Without them a request no one took waited forever.
+export const AGENT_START_MS = 20_000
+export const AGENT_SLOW_MS = 120_000
+
+// What Eco is told about a request still waiting, if anything is due now.
+export function waitingNote(p: PendingAgentRun, started: boolean, now: number): { told: 'not_started' | 'slow'; note: string } | null {
+  const waited = now - p.dispatchedAt
+  const who = p.agentName || p.targetName
+  if (!started && !p.told && waited >= AGENT_START_MS) {
+    return { told: 'not_started', note: `[Agent update] ${who} has not picked up the request in ${p.targetName} yet. Tell the user right away that no one is working on it so far; do not say you are monitoring it.` }
+  }
+  if (started && p.told !== 'slow' && waited >= AGENT_SLOW_MS) {
+    return { told: 'slow', note: `[Agent update] ${who} is still working on the request in ${p.targetName}. Briefly tell the user it is taking a while and that you will tell them when it is done.` }
+  }
+  return null
 }
 
 const formatClock = (seconds: number): string => {
@@ -159,9 +178,9 @@ export function VoiceConversationModal({
         }
         void realtimeCallTool(convId, ev.name, ev.args)
           .then((res) => {
-            if (res.dispatched) {
-              const run: PendingAgentRun = { ...res.dispatched, dispatchedAt: Date.now() }
-              pendingRunsRef.current = [...pendingRunsRef.current, run]
+            if (res.dispatched?.length) {
+              const at = Date.now()
+              pendingRunsRef.current = [...pendingRunsRef.current, ...res.dispatched.map((d) => ({ ...d, dispatchedAt: at }))]
               setPendingRuns(pendingRunsRef.current)
             }
             transportRef.current?.sendToolResult(ev.callId, res.ok ? res.output : { error: res.error })
@@ -236,7 +255,15 @@ export function VoiceConversationModal({
           (m.run ? m.run.status !== 'working' : m.text.trim().length > 0)
       )
       if (!reply) {
-        remaining.push(pending)
+        const started = (messages[pending.conversationId] ?? []).some(
+          (m) => m.author.kind === 'agent' && (!pending.agentId || m.author.id === pending.agentId) && m.at >= pending.dispatchedAt - 2000
+        )
+        const due = waitingNote(pending, started, Date.now())
+        if (due) {
+          changed = true
+          transportRef.current?.injectNote(due.note)
+          remaining.push({ ...pending, told: due.told })
+        } else remaining.push(pending)
         continue
       }
       changed = true
@@ -261,7 +288,7 @@ export function VoiceConversationModal({
       pendingRunsRef.current = remaining
       setPendingRuns(remaining)
     }
-  }, [agents, messages, state])
+  }, [agents, messages, state, elapsedSec]) // elapsedSec: re-checks the waits every second of the call
 
   useEffect(() => {
     const el = listRef.current

@@ -111,13 +111,14 @@ export interface RealtimeDispatchedRun {
   conversationId: string
   targetName: string
   agentId?: string
+  agentName?: string
 }
 
 export interface RealtimeToolResult {
   ok: boolean
   output?: unknown
   error?: string
-  dispatched?: RealtimeDispatchedRun
+  dispatched?: RealtimeDispatchedRun[] // one per agent called
 }
 
 export type RealtimeSessionGrant =
