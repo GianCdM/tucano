@@ -3,6 +3,7 @@
 import { L } from '../../../shared/lang'
 import type { RealtimeSessionGrant } from '../../../shared/realtime'
 import type { RealtimeEvent, RealtimeTransport } from './transport'
+import { routeThroughWebRtc, type AecLoopback } from './aec-loopback'
 
 const INPUT_RATE = 16_000
 const OUTPUT_RATE = 24_000
@@ -66,6 +67,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private stream: MediaStream | null = null
   private inCtx: AudioContext | null = null
   private outCtx: AudioContext | null = null
+  private outBus: GainNode | null = null
+  private loopback: AecLoopback | null = null
   private processor: ScriptProcessorNode | null = null
   private source: MediaStreamAudioSourceNode | null = null
   private activeSources = new Set<AudioBufferSourceNode>()
@@ -99,6 +102,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     })
     this.stream = stream
+    // Bring the echo-cancelled output path up now, while the person talks, not on the first reply.
+    this.ensureOutput()
 
     const wsUrl = `${grant.url}?access_token=${encodeURIComponent(grant.token)}`
     const ws = new WebSocket(wsUrl)
@@ -298,18 +303,18 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
   private enqueuePcm(b64: string): void {
     if (this.closed) return
-    if (!this.outCtx) this.outCtx = new AudioContext({ sampleRate: OUTPUT_RATE })
-    if (this.outCtx.state === 'suspended') void this.outCtx.resume()
+    const { ctx, bus } = this.ensureOutput()
+    if (ctx.state === 'suspended') void ctx.resume()
 
     const { samples, rms } = pcm16Base64ToFloat(b64)
-    const buffer = this.outCtx.createBuffer(1, samples.length, OUTPUT_RATE)
+    const buffer = ctx.createBuffer(1, samples.length, OUTPUT_RATE)
     buffer.getChannelData(0).set(samples)
 
-    const src = this.outCtx.createBufferSource()
+    const src = ctx.createBufferSource()
     src.buffer = buffer
-    src.connect(this.outCtx.destination)
+    src.connect(bus)
 
-    const now = this.outCtx.currentTime
+    const now = ctx.currentTime
     const startAt = Math.max(now + 0.02, this.nextPlayTime)
     this.nextPlayTime = startAt + buffer.duration
     this.activeSources.add(src)
@@ -324,6 +329,22 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       }
     }
     src.start(startAt)
+  }
+
+  // Playback goes through one bus so it can be moved onto the WebRTC loopback (see aec-loopback.ts).
+  private ensureOutput(): { ctx: AudioContext; bus: GainNode } {
+    if (this.outCtx && this.outBus) return { ctx: this.outCtx, bus: this.outBus }
+    const ctx = new AudioContext({ sampleRate: OUTPUT_RATE })
+    const bus = ctx.createGain()
+    bus.connect(ctx.destination)
+    this.outCtx = ctx
+    this.outBus = bus
+    void routeThroughWebRtc(ctx, bus).then((loop) => {
+      if (!loop) return
+      if (this.closed || this.outCtx !== ctx) loop.close()
+      else this.loopback = loop
+    })
+    return { ctx, bus }
   }
 
   private flushPlayback(): void {
@@ -403,6 +424,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       void this.inCtx.close()
       this.inCtx = null
     }
+    this.loopback?.close()
+    this.loopback = null
+    this.outBus = null
     if (this.outCtx) {
       void this.outCtx.close()
       this.outCtx = null
