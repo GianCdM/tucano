@@ -556,7 +556,7 @@ export class McpDoor {
               id: m.id,
               at: m.at,
               time: new Date(m.at).toISOString(),
-              author: m.author.kind === 'person' ? personName(snap, m.author.id) : m.author.kind === 'agent' ? agentName(snap, m.author.id) : m.author.kind === 'routine' ? `routine ${m.routine?.name ?? ''}`.trim() : 'Tucano',
+              author: m.author.kind === 'person' ? personName(snap, m.author.id) : m.author.kind === 'agent' ? agentName(snap, m.author.id) : m.author.kind === 'routine' ? `routine ${m.routine?.name ?? ''}`.trim() : m.author.kind === 'voice' ? L('core.realtime.voiceName') : 'Tucano',
               ...(m.threadId ? { thread: m.threadId } : {}),
               text: m.text,
               ...(m.run?.result ? { result_card: cardText(m.run.result) } : {}),

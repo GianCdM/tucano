@@ -1,0 +1,419 @@
+// Gemini Live WebSocket transport: 16 kHz mono PCM16 capture, 24 kHz PCM16 queued playback,
+// native barge-in interruption, live input/output transcription, and automatic idle disconnect.
+import { L } from '../../../shared/lang'
+import type { RealtimeSessionGrant } from '../../../shared/realtime'
+import type { RealtimeEvent, RealtimeTransport } from './transport'
+
+const INPUT_RATE = 16_000
+const OUTPUT_RATE = 24_000
+const SPEECH_RMS_THRESHOLD = 0.015
+
+function floatToPcm16Base64(samples: Float32Array): { b64: string; rms: number } {
+  const buf = new ArrayBuffer(samples.length * 2)
+  const view = new DataView(buf)
+  let sumSq = 0
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]!))
+    sumSq += s * s
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true)
+  }
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return { b64: btoa(binary), rms: Math.sqrt(sumSq / (samples.length || 1)) }
+}
+
+function pcm16Base64ToFloat(b64: string): { samples: Float32Array; rms: number } {
+  const binary = atob(b64)
+  const len = Math.floor(binary.length / 2)
+  const samples = new Float32Array(len)
+  let sumSq = 0
+  for (let i = 0; i < len; i++) {
+    const lo = binary.charCodeAt(i * 2)
+    const hi = binary.charCodeAt(i * 2 + 1)
+    let val = lo | (hi << 8)
+    if (val >= 0x8000) val -= 0x10000
+    const f = val / 0x8000
+    samples[i] = f
+    sumSq += f * f
+  }
+  return { samples, rms: Math.sqrt(sumSq / (len || 1)) }
+}
+
+interface GeminiServerMessage {
+  setupComplete?: Record<string, unknown>
+  serverContent?: {
+    interrupted?: boolean
+    turnComplete?: boolean
+    inputTranscription?: { text?: string; finished?: boolean }
+    outputTranscription?: { text?: string; finished?: boolean }
+    modelTurn?: {
+      parts?: Array<{
+        text?: string
+        inlineData?: { mimeType?: string; data?: string }
+      }>
+    }
+  }
+  toolCall?: {
+    functionCalls?: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>
+  }
+}
+
+export class GeminiWebSocketTransport implements RealtimeTransport {
+  private ws: WebSocket | null = null
+  private stream: MediaStream | null = null
+  private inCtx: AudioContext | null = null
+  private outCtx: AudioContext | null = null
+  private processor: ScriptProcessorNode | null = null
+  private source: MediaStreamAudioSourceNode | null = null
+  private activeSources = new Set<AudioBufferSourceNode>()
+  private nextPlayTime = 0
+  private muted = false
+  private closed = false
+  private setupDone = false
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private idleTimeoutMs = 60_000
+  private onEvent: ((e: RealtimeEvent) => void) | null = null
+  private lastInputText = ''
+  private lastOutputText = ''
+
+  async connect(grant: RealtimeSessionGrant, onEvent: (e: RealtimeEvent) => void): Promise<void> {
+    if (grant.transport !== 'websocket' || grant.provider !== 'gemini') {
+      throw new Error(L('ui.voiceConversation.unsupportedTransport'))
+    }
+    this.closed = false
+    this.setupDone = false
+    this.onEvent = onEvent
+    this.idleTimeoutMs = grant.idleTimeoutSec * 1000
+    this.lastInputText = ''
+    this.lastOutputText = ''
+    onEvent({ type: 'state', state: 'connecting' })
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error(L('ui.voiceConversation.microphoneUnavailable'))
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    })
+    this.stream = stream
+
+    const wsUrl = `${grant.url}?access_token=${encodeURIComponent(grant.token)}`
+    const ws = new WebSocket(wsUrl)
+    this.ws = ws
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const fail = (message: string): void => {
+        if (settled) return
+        settled = true
+        reject(new Error(message))
+      }
+
+      ws.onopen = () => {
+        const setup: Record<string, unknown> = {
+          model: grant.model,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            ...(grant.voice
+              ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: grant.voice } } } }
+              : {})
+          },
+          systemInstruction: { parts: [{ text: grant.systemPrompt }] },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          contextWindowCompression: {
+            slidingWindow: { targetTokens: String(grant.compressionTokens) }
+          }
+        }
+        if (grant.tools.length > 0) {
+          setup.tools = [{ functionDeclarations: grant.tools }]
+        }
+        ws.send(JSON.stringify({ setup }))
+      }
+
+      ws.onmessage = async (event) => {
+        if (this.closed) return
+        const text = typeof event.data === 'string' ? event.data : await (event.data as Blob).text()
+        let msg: GeminiServerMessage
+        try {
+          msg = JSON.parse(text) as GeminiServerMessage
+        } catch {
+          return
+        }
+
+        if (msg.setupComplete && !this.setupDone) {
+          this.setupDone = true
+          if (grant.recentTurns.length > 0) {
+            ws.send(
+              JSON.stringify({
+                clientContent: {
+                  turns: grant.recentTurns.map((t) => ({
+                    role: t.role === 'user' ? 'user' : 'model',
+                    parts: [{ text: t.text }]
+                  })),
+                  turnComplete: false
+                }
+              })
+            )
+          }
+          this.startAudioCapture()
+          this.resetIdleTimer()
+          this.onEvent?.({ type: 'state', state: 'listening' })
+          if (!settled) {
+            settled = true
+            resolve()
+          }
+          return
+        }
+
+        this.handleServerMessage(msg)
+      }
+
+      ws.onerror = () => {
+        if (!settled) {
+          fail(L('ui.voiceConversation.connectionFailed'))
+        } else if (!this.closed) {
+          this.onEvent?.({ type: 'error', message: L('ui.voiceConversation.connectionLost'), fatal: true })
+          this.disconnect('error')
+        }
+      }
+
+      ws.onclose = (ev) => {
+        if (!settled) {
+          fail(ev.reason || L('ui.voiceConversation.connectionClosed'))
+          return
+        }
+        if (!this.closed) {
+          this.cleanup()
+          this.onEvent?.({ type: 'state', state: 'closed', reason: ev.reason || 'closed' })
+        }
+      }
+    })
+  }
+
+  private startAudioCapture(): void {
+    if (!this.stream || this.closed) return
+    const ctx = new AudioContext({ sampleRate: INPUT_RATE })
+    this.inCtx = ctx
+    const source = ctx.createMediaStreamSource(this.stream)
+    this.source = source
+    // ScriptProcessor avoids loading a separate worklet file under the app's restricted CSP.
+    const processor = ctx.createScriptProcessor(4096, 1, 1)
+    this.processor = processor
+
+    processor.onaudioprocess = (e) => {
+      if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return
+      if (this.muted) {
+        this.onEvent?.({ type: 'level', input: 0, output: this.activeSources.size > 0 ? 0.3 : 0 })
+        return
+      }
+      const data = e.inputBuffer.getChannelData(0)
+      const { b64, rms } = floatToPcm16Base64(data)
+      if (rms >= SPEECH_RMS_THRESHOLD) this.resetIdleTimer()
+      this.onEvent?.({ type: 'level', input: Math.min(1, rms * 6), output: this.activeSources.size > 0 ? 0.35 : 0 })
+      this.ws.send(
+        JSON.stringify({
+          realtimeInput: {
+            audio: {
+              data: b64,
+              mimeType: `audio/pcm;rate=${INPUT_RATE}`
+            }
+          }
+        })
+      )
+    }
+
+    source.connect(processor)
+    processor.connect(ctx.destination)
+  }
+
+  private handleServerMessage(msg: GeminiServerMessage): void {
+    const content = msg.serverContent
+    if (content) {
+      if (content.interrupted) {
+        this.flushPlayback()
+        this.onEvent?.({ type: 'interrupted' })
+        this.onEvent?.({ type: 'state', state: 'listening' })
+      }
+
+      if (content.inputTranscription?.text) {
+        this.resetIdleTimer()
+        this.lastInputText = (this.lastInputText + content.inputTranscription.text).trim()
+        this.onEvent?.({
+          type: 'transcript',
+          role: 'user',
+          text: this.lastInputText,
+          final: !!content.inputTranscription.finished
+        })
+        if (content.inputTranscription.finished) this.lastInputText = ''
+      }
+
+      if (content.outputTranscription?.text) {
+        this.resetIdleTimer()
+        this.lastOutputText = (this.lastOutputText + content.outputTranscription.text).trim()
+        this.onEvent?.({
+          type: 'transcript',
+          role: 'assistant',
+          text: this.lastOutputText,
+          final: !!content.outputTranscription.finished
+        })
+        if (content.outputTranscription.finished) this.lastOutputText = ''
+      }
+
+      const parts = content.modelTurn?.parts ?? []
+      for (const part of parts) {
+        if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/pcm')) {
+          this.resetIdleTimer()
+          this.enqueuePcm(part.inlineData.data)
+        }
+      }
+
+      if (content.turnComplete) {
+        if (this.lastInputText) {
+          this.onEvent?.({ type: 'transcript', role: 'user', text: this.lastInputText, final: true })
+          this.lastInputText = ''
+        }
+        if (this.lastOutputText) {
+          this.onEvent?.({ type: 'transcript', role: 'assistant', text: this.lastOutputText, final: true })
+          this.lastOutputText = ''
+        }
+        if (this.activeSources.size === 0) {
+          this.onEvent?.({ type: 'state', state: 'listening' })
+        }
+      }
+    }
+
+    if (msg.toolCall?.functionCalls) {
+      this.resetIdleTimer()
+      for (const fc of msg.toolCall.functionCalls) {
+        if (fc.id && fc.name) {
+          this.onEvent?.({ type: 'tool_call', callId: fc.id, name: fc.name, args: fc.args ?? {} })
+        }
+      }
+    }
+  }
+
+  private enqueuePcm(b64: string): void {
+    if (this.closed) return
+    if (!this.outCtx) this.outCtx = new AudioContext({ sampleRate: OUTPUT_RATE })
+    if (this.outCtx.state === 'suspended') void this.outCtx.resume()
+
+    const { samples, rms } = pcm16Base64ToFloat(b64)
+    const buffer = this.outCtx.createBuffer(1, samples.length, OUTPUT_RATE)
+    buffer.getChannelData(0).set(samples)
+
+    const src = this.outCtx.createBufferSource()
+    src.buffer = buffer
+    src.connect(this.outCtx.destination)
+
+    const now = this.outCtx.currentTime
+    const startAt = Math.max(now + 0.02, this.nextPlayTime)
+    this.nextPlayTime = startAt + buffer.duration
+    this.activeSources.add(src)
+    this.onEvent?.({ type: 'state', state: 'speaking' })
+    this.onEvent?.({ type: 'level', input: 0, output: Math.min(1, rms * 5) })
+
+    src.onended = () => {
+      this.activeSources.delete(src)
+      if (!this.closed && this.activeSources.size === 0) {
+        this.onEvent?.({ type: 'level', input: 0, output: 0 })
+        this.onEvent?.({ type: 'state', state: 'listening' })
+      }
+    }
+    src.start(startAt)
+  }
+
+  private flushPlayback(): void {
+    for (const src of this.activeSources) {
+      try {
+        src.stop()
+      } catch {
+        // already stopped
+      }
+    }
+    this.activeSources.clear()
+    this.nextPlayTime = 0
+  }
+
+  private resetIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    if (this.closed || this.idleTimeoutMs <= 0) return
+    this.idleTimer = setTimeout(() => {
+      if (!this.closed) this.disconnect('idle')
+    }, this.idleTimeoutMs)
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted
+    if (muted) this.onEvent?.({ type: 'level', input: 0, output: this.activeSources.size > 0 ? 0.3 : 0 })
+  }
+
+  sendToolResult(callId: string, result: unknown): void {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    this.resetIdleTimer()
+    this.ws.send(
+      JSON.stringify({
+        toolResponse: {
+          functionResponses: [{ id: callId, response: { output: result } }]
+        }
+      })
+    )
+  }
+
+  injectNote(text: string): void {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    this.resetIdleTimer()
+    this.ws.send(
+      JSON.stringify({
+        clientContent: {
+          turns: [{ role: 'user', parts: [{ text }] }],
+          turnComplete: true
+        }
+      })
+    )
+  }
+
+  disconnect(reason = 'user'): void {
+    if (this.closed) return
+    this.cleanup()
+    this.onEvent?.({ type: 'state', state: 'closed', reason })
+  }
+
+  private cleanup(): void {
+    this.closed = true
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+    this.flushPlayback()
+    try {
+      this.processor?.disconnect()
+      this.source?.disconnect()
+    } catch {
+      // ignore
+    }
+    this.processor = null
+    this.source = null
+    this.stream?.getTracks().forEach((t) => t.stop())
+    this.stream = null
+    if (this.inCtx) {
+      void this.inCtx.close()
+      this.inCtx = null
+    }
+    if (this.outCtx) {
+      void this.outCtx.close()
+      this.outCtx = null
+    }
+    if (this.ws) {
+      try {
+        this.ws.close()
+      } catch {
+        // ignore
+      }
+      this.ws = null
+    }
+  }
+}

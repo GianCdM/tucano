@@ -33,6 +33,7 @@ export function settingsStructure({ admin, owner, team, servers }: SettingsAcces
     { id: 'app-appearance', page: 'geral', label: L('ui.settingsStructure.appearance'), icon: 'sun', color: 'var(--c-amber)', keys: ['theme', 'skin', 'holidayDecor', 'language', 'viewMode', 'menuBarOnly', 'sidebarHidden'], scope: 'mixed', visible: true },
     { id: 'app-notifications', page: 'geral', label: L('ui.settingsStructure.notifications'), icon: 'bell', color: 'var(--c-rose)', keys: ['sounds', 'reachOut'], scope: 'personal', visible: true },
     { id: 'app-dictation', page: 'geral', label: L('ui.settingsStructure.dictation'), icon: 'mic', color: 'var(--c-sky)', keys: ['voice'], scope: 'mixed', visible: admin },
+    { id: 'app-voice-conversation', page: 'geral', label: L('ui.settingsStructure.voiceConversation'), icon: 'phone', color: 'var(--c-teal)', keys: ['realtime', 'realtimeKeys'], scope: 'workspace', visible: admin },
     { id: 'app-conversation', page: 'geral', label: L('ui.settingsStructure.conversations'), icon: 'thread', color: 'var(--c-indigo)', keys: ['stepsOpen', 'showThinking'], scope: 'personal', visible: true },
     { id: 'agents-permissions', page: 'agentes', label: L('ui.settingsStructure.autonomy'), icon: 'shield', color: 'var(--accent)', keys: ['autonomy', 'actionRules', 'outsideGuard'], scope: 'workspace', visible: admin },
     { id: 'agents-replies', page: 'agentes', label: L('ui.settingsStructure.replies'), icon: 'send', color: 'var(--c-sky)', keys: ['repliesAtOnce'], scope: 'workspace', visible: admin },
@@ -66,7 +67,7 @@ export type SettingsPageId = SettingsSection['page']
 // The groups in the order they sit at the top of the page, with their subjects in reading order:
 // what most people change first, what can't be undone last.
 const tabSections: Readonly<Record<string, readonly SettingsSectionId[]>> = {
-  geral: ['workspace-context', 'app-account', 'app-appearance', 'app-notifications', 'app-dictation', 'app-conversation'],
+  geral: ['workspace-context', 'app-account', 'app-appearance', 'app-notifications', 'app-dictation', 'app-voice-conversation', 'app-conversation'],
   agentes: ['agents-permissions', 'agents-replies', 'agents-limits', 'agents-routines', 'agents-tuca', 'agents-browser'],
   modelos: ['models-agents', 'models-runtimes', 'models-accounts', 'models-classifiers', 'models-router', 'knowledge-memory'],
   conexoes: ['connections-phone', 'connections-servers', 'connections-traces', 'harnesses-keys'],
@@ -109,6 +110,7 @@ function settingsTerms(): Readonly<Record<SettingsSectionId, readonly string[]>>
     'app-account': [L('ui.settingsStructure.signIn2'), L('ui.settingsStructure.signOut'), L('ui.settingsStructure.email'), L('ui.settingsStructure.yourTucanos'), L('ui.settingsStructure.store'), L('ui.settingsStructure.publish')],
     'app-notifications': [L('ui.settingsStructure.agentsWriteToYouFirst'), L('ui.settingsStructure.reminders'), L('ui.settingsStructure.sounds'), L('ui.settingsStructure.testANotification')],
     'app-dictation': [L('ui.settingsStructure.dictationModel'), L('ui.settingsStructure.microphone'), L('ui.settingsStructure.detectTheLanguage'), 'whisper'],
+    'app-voice-conversation': [L('ui.settingsStructure.voiceConversation'), L('ui.settingsStructure.microphone'), L('ui.settingsStructure.context'), 'Gemini', 'OpenAI'],
     'app-conversation': [L('ui.settingsStructure.showTheAgentsSteps'), L('ui.settingsStructure.showReasoning'), L('ui.settingsStructure.reasoning'), L('ui.settingsStructure.surveys'), L('ui.settingsStructure.sendFeedback'), L('ui.settingsStructure.helpImproveTucano'), L('ui.settingsStructure.usageData')],
     'agents-permissions': [L('ui.settingsStructure.approvals'), L('ui.settingsStructure.carefulNormalOrNoLocks'), L('ui.settingsStructure.adjustActionByAction'), L('ui.settingsStructure.askFirstAfterReadingSomething')],
     'agents-replies': [L('ui.settingsStructure.concurrentRepliesPerConversation'), L('ui.settingsStructure.parallel'), L('ui.settingsStructure.queue'), L('ui.settingsStructure.oneAtATime'), L('ui.settingsStructure.atOnce')],

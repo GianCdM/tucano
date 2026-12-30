@@ -1,0 +1,136 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { setLang } from '../src/shared/lang'
+
+const state = {
+  settings: {
+    realtime: { enabled: false, provider: 'gemini' as const },
+    realtimeKeys: { gemini: false }
+  },
+  conversations: [{ id: 'c-geral', kind: 'channel' as const, name: 'geral', members: [] }],
+  agents: [],
+  messages: []
+}
+
+vi.mock('../src/renderer/src/store', () => ({
+  useStore: (sel: (s: typeof state) => unknown) => sel(state),
+  isMine: (_s: unknown, a: { kind: string }) => a.kind === 'person',
+  personName: () => 'User',
+  navigate: vi.fn(),
+  setTab: vi.fn(),
+  realtimeStart: vi.fn(),
+  realtimeRecordTurn: vi.fn(),
+  realtimeCallTool: vi.fn()
+}))
+
+vi.mock('../src/renderer/src/voice', () => ({
+  canRecord: () => true
+}))
+
+import { mergeTranscript, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
+import { shownMessages } from '../src/renderer/src/routine-runs'
+import type { Message } from '../src/shared/types'
+
+describe('VoiceConversation UI', () => {
+  afterEach(() => {
+    setLang('en')
+    state.settings = {
+      realtime: { enabled: false, provider: 'gemini' },
+      realtimeKeys: { gemini: false }
+    }
+  })
+
+  it('hides the composer button when voice conversation is disabled', () => {
+    const html = renderToStaticMarkup(<VoiceConversationButton />)
+    expect(html).toBe('')
+  })
+
+  it('renders the composer button with waveform icon and localized label when enabled', () => {
+    state.settings = {
+      realtime: { enabled: true, provider: 'gemini' },
+      realtimeKeys: { gemini: true }
+    }
+
+    setLang('pt')
+    const ptHtml = renderToStaticMarkup(<VoiceConversationButton conversationId="c-geral" />)
+    expect(ptHtml).toContain('Conversar por voz')
+    expect(ptHtml).toContain('voice-conv-btn')
+    expect(ptHtml).toContain('M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4')
+
+    setLang('en')
+    const enHtml = renderToStaticMarkup(<VoiceConversationButton conversationId="c-geral" />)
+    expect(enHtml).toContain('Talk by voice')
+  })
+
+  it('renders the voice modal with fixed backdrop, animated orb, transcript, end call button, and channel label', () => {
+    setLang('pt')
+    const ptModal = renderToStaticMarkup(<VoiceConversationModal conversationId="c-geral" onClose={() => {}} />)
+    expect(ptModal).toContain('voice-conv-backdrop')
+    expect(ptModal).toContain('voice-conv-backdrop--allows-composer-toggle')
+    expect(ptModal).toContain('Conversa por voz')
+    expect(ptModal).toContain('#geral')
+    expect(ptModal).toContain('voice-orb__halo')
+    expect(ptModal).toContain('voice-orb__ring')
+    expect(ptModal).toContain('voice-orb__core')
+    expect(ptModal).toContain('voice-transcript')
+    expect(ptModal).toContain('Encerrar chamada')
+
+    setLang('en')
+    const enModal = renderToStaticMarkup(<VoiceConversationModal onClose={() => {}} />)
+    expect(enModal).toContain('Voice conversation')
+    expect(enModal).toContain('Dedicated chat')
+    expect(enModal).toContain('End call')
+  })
+
+  it('folds consecutive voiceSessionId messages without absorbing agent replies and renders VoiceSessionBlock', () => {
+    const msgs: Message[] = [
+      { id: 'v1', conversationId: 'c-geral', author: { kind: 'person', id: 'p1' }, text: 'Oi Eco', at: 1000, voiceSessionId: 'vs-1' },
+      { id: 'v2', conversationId: 'c-geral', author: { kind: 'voice' }, text: 'Olá! Como posso ajudar?', at: 2000, voiceSessionId: 'vs-1' },
+      { id: 'a1', conversationId: 'c-geral', author: { kind: 'agent', id: 'ag1' }, text: 'Resultado do agente', at: 3000 }
+    ]
+    const shown = shownMessages(msgs, [])
+    expect(shown).toHaveLength(2)
+    expect(shown[0]?.kind).toBe('voice-session')
+    expect(shown[1]?.kind).toBe('message')
+
+    setLang('pt')
+    const collapsed = renderToStaticMarkup(<VoiceSessionBlock messages={msgs.slice(0, 2)} />)
+    expect(collapsed).toContain('Conversa por voz com Eco')
+    expect(collapsed).toContain('2 falas')
+    expect(collapsed).not.toContain('Olá! Como posso ajudar?')
+
+    const expanded = renderToStaticMarkup(<VoiceSessionBlock messages={msgs.slice(0, 2)} focus="v2" />)
+    expect(expanded).toContain('Eco')
+    expect(expanded).toContain('voz')
+    expect(expanded).toContain('Olá! Como posso ajudar?')
+
+    setLang('en')
+    const expandedEn = renderToStaticMarkup(<VoiceSessionBlock messages={msgs.slice(0, 2)} focus="v2" />)
+    expect(expandedEn).toContain('Voice conversation with Echo')
+    expect(expandedEn).toContain('2 turns')
+    expect(expandedEn).toContain('Echo')
+  })
+
+  it('closes the live lines when Gemini finalizes both sides at turnComplete, without duplicating them', () => {
+    // Gemini streams the person's words, then Eco's, and only flushes both as final at turnComplete:
+    // the person's final arrives while Eco's live line is the last one on screen.
+    let items: Parameters<typeof mergeTranscript>[0] = []
+    let id = 0
+    const ev = (role: 'user' | 'assistant', text: string, final: boolean): void => {
+      items = mergeTranscript(items, { role, text, final }, () => id++)
+    }
+    ev('user', 'Oi Eco,', false)
+    ev('user', 'Oi Eco, confere o build', false)
+    ev('assistant', 'Pode deixar!', false)
+    ev('assistant', 'Pode deixar! Já pedi.', false)
+    ev('user', 'Oi Eco, confere o build', true)
+    ev('assistant', 'Pode deixar! Já pedi.', true)
+    expect(items.map((i) => [i.role, i.text, i.final])).toEqual([
+      ['user', 'Oi Eco, confere o build', true],
+      ['assistant', 'Pode deixar! Já pedi.', true]
+    ])
+    // The next turn starts new lines.
+    ev('user', 'Valeu', false)
+    expect(items).toHaveLength(3)
+  })
+})
