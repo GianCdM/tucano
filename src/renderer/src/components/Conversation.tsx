@@ -141,6 +141,7 @@ import { COFRE } from '../../../shared/vault'
 import { PanelResize } from './SidebarResize'
 import { canRecord, NoSound, record, type Recording } from '../voice'
 import { useVoice, VoicePopover } from './VoiceSetup'
+import { VoiceConversationButton } from './VoiceConversation'
 import { ArtifactCard, BrowserCard, ServiceCard, SidePanel, WidenButton } from './Panel'
 import { onComposerImages } from '../composer-attach'
 import { describeRoutine, when } from './Routines'
@@ -4850,6 +4851,7 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
         </div>
         <div className="composer__bar">
           <VoiceButton controls={voiceControls} state={voice} />
+          <VoiceConversationButton />
           <AttachButton add={(files) => void addFiles(files)} />
           {tools}
           <span className={`composer__hint ${note ? 'composer__hint--warn' : ''}`}>

@@ -4,6 +4,8 @@
 import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
+import { buildRealtimeConfigView, buildRealtimeContext, getRealtimeProvider, isRealtimeProvider, realtimeSecret, sanitizeProviderSettings } from './realtime'
+import { DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings } from '../shared/realtime'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -489,6 +491,11 @@ const settleClassifiers = (patch: Partial<Settings>): ClassifierConfig[] => {
   return gone
 }
 
+const realtimeKeyMap = (): Record<RealtimeProviderId, boolean> => ({
+  gemini: db.getSecret(realtimeSecret('gemini')) !== undefined,
+  openai: db.getSecret(realtimeSecret('openai')) !== undefined
+})
+
 const settings = (): Settings => {
   const s = db.getSettings(DEFAULTS)
   setLang(s.language)
@@ -499,6 +506,7 @@ const settings = (): Settings => {
     classifiers,
     classifierJobs: classifierJobsOf(stored),
     classifierKeys: Object.fromEntries(classifiers.map((c) => [c.id, classifierKeySaved(c)])),
+    realtimeKeys: realtimeKeyMap(),
     engines: withChoice({ ...engines, endpoint: endpointStatus(s.endpoint) }, s.harnesses),
     ...(s.endpoint ? { endpoint: { ...s.endpoint, hasKey: db.getSecret(ENDPOINT_SECRET) !== undefined } } : {}),
     jevKey: classifiers.some((c) => c.provider === 'typesafe' && classifierKeySaved(c)),
@@ -4440,7 +4448,132 @@ const api: Handlers = {
   },
   cancelTranscribe: ({ id }) => transcriber.cancel(id),
 
-  updateSettings: ({ patch: { jevKey: _computed, classifierKeys: _computedKeys, telegram: _phone, accounts: _own, endpoint: _endpoint, telemetryOn: _usageOn, telemetryLock: _usageLock, ...all } }, ctx) => {
+  realtimeStatus: async (_p, ctx) => {
+    const existing = db.conversations().find(
+      (c) =>
+        !c.archived &&
+        c.kind === 'channel' &&
+        c.name === REALTIME_CONVERSATION_NAME &&
+        c.people?.length === 1 &&
+        c.people[0]!.id === ctx.person.id
+    )
+    return buildRealtimeConfigView(settings().realtime, realtimeKeyMap(), existing?.id)
+  },
+
+  realtimeConfigure: async ({ enabled, provider, apiKey, clearKey, idleTimeoutSec, providerSettings }, ctx) => {
+    const current = settings().realtime ?? {}
+    const nextProvider: RealtimeProviderId =
+      provider && isRealtimeProvider(provider)
+        ? provider
+        : current.provider && isRealtimeProvider(current.provider)
+          ? current.provider
+          : DEFAULT_REALTIME_PROVIDER
+
+    if (clearKey) {
+      await secrets.set(realtimeSecret(nextProvider), undefined)
+    } else if (apiKey !== undefined) {
+      const trimmed = apiKey.trim()
+      await secrets.set(realtimeSecret(nextProvider), trimmed || undefined)
+    }
+
+    const nextProviders = { ...(current.providers ?? {}) }
+    if (providerSettings) {
+      nextProviders[nextProvider] = {
+        ...(nextProviders[nextProvider] ?? {}),
+        ...sanitizeProviderSettings(providerSettings)
+      }
+    }
+
+    const next: RealtimeSettings = {
+      ...current,
+      ...(enabled !== undefined ? { enabled } : {}),
+      provider: nextProvider,
+      ...(idleTimeoutSec !== undefined ? { idleTimeoutSec: resolveIdleTimeoutSec(idleTimeoutSec) } : {}),
+      providers: nextProviders
+    }
+    db.setSettings({ realtime: next })
+    emit({ type: 'settings', settings: settings() })
+
+    const existing = db.conversations().find(
+      (c) =>
+        !c.archived &&
+        c.kind === 'channel' &&
+        c.name === REALTIME_CONVERSATION_NAME &&
+        c.people?.length === 1 &&
+        c.people[0]!.id === ctx.person.id
+    )
+    return buildRealtimeConfigView(next, realtimeKeyMap(), existing?.id)
+  },
+
+  realtimeStart: async ({ conversationId } = {}, ctx) => {
+    const s = settings()
+    const cfg = s.realtime ?? {}
+    const providerId: RealtimeProviderId =
+      cfg.provider && isRealtimeProvider(cfg.provider) ? cfg.provider : DEFAULT_REALTIME_PROVIDER
+    const provider = getRealtimeProvider(providerId)
+    const apiKey = await secrets.get(realtimeSecret(providerId))
+    if (!apiKey) throw new Error(L('core.realtime.apiKeyMissing'))
+
+    let convId = conversationId
+    if (convId) {
+      reach(ctx, convId)
+    } else {
+      const existing = db.conversations().find(
+        (c) =>
+          !c.archived &&
+          c.kind === 'channel' &&
+          c.name === REALTIME_CONVERSATION_NAME &&
+          c.people?.length === 1 &&
+          c.people[0]!.id === ctx.person.id
+      )
+      if (existing) {
+        convId = existing.id
+      } else {
+        convId = randomUUID()
+        db.createConversation({
+          id: convId,
+          kind: 'channel',
+          name: REALTIME_CONVERSATION_NAME,
+          label: L('core.realtime.conversationTitle'),
+          members: [],
+          createdBy: ctx.person.id,
+          people: [{ id: ctx.person.id, since: 0 }]
+        })
+        db.setProactive(convId, false)
+        grantOwnChannel(db, ctx.person, convId)
+        emitConversations([convId])
+      }
+    }
+
+    const pSettings = cfg.providers?.[providerId]
+    const resolvedCtx = resolveVoiceContext(providerId, pSettings)
+    const visibleAgents = agentsFor(db, ctx.person, db.agents())
+    const history = db.messages().filter((m) => m.conversationId === convId)
+    const built = buildRealtimeContext({
+      agents: visibleAgents,
+      messages: history,
+      language: s.language,
+      personName: ctx.person.name || s.workspaceName,
+      recentTurns: resolvedCtx.recentTurns,
+      maxHistoryChars: resolvedCtx.maxHistoryChars,
+      agentDetail: resolvedCtx.agentDetail
+    })
+
+    const model = pSettings?.model?.trim() || REALTIME_PROVIDER_DEFAULTS[providerId].defaultModel
+    return provider.mintSession({
+      apiKey,
+      model,
+      ...(pSettings?.voice?.trim() ? { voice: pSettings.voice.trim() } : {}),
+      idleTimeoutSec: resolveIdleTimeoutSec(cfg.idleTimeoutSec),
+      conversationId: convId,
+      systemPrompt: built.systemPrompt,
+      recentTurns: built.recentTurns,
+      tools: [],
+      compressionTokens: resolvedCtx.compressionTokens
+    })
+  },
+
+  updateSettings: ({ patch: { jevKey: _computed, classifierKeys: _computedKeys, realtimeKeys: _computedRealtimeKeys, telegram: _phone, accounts: _own, endpoint: _endpoint, telemetryOn: _usageOn, telemetryLock: _usageLock, ...all } }, ctx) => {
     // Only the settings there are, each of its kind and size: what's kept goes to everyone, every snapshot.
     const bad = settingsPatchError(all)
     if (bad) throw new Error(bad)

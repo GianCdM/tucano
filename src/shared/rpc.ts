@@ -19,6 +19,7 @@ import type { WhatsAppAccess, WhatsAppChat, WhatsAppNumber, WhatsAppNumberInput,
 import type { Connectable, HarnessConnect, HarnessKey, HarnessLevel, McpInfo } from './harness-keys'
 import type { TucaLeave, Task, TaskInput, Os, Account, AccountEngine, ActivityEntry, Delegation, Device, Inbox, Agent, BrowserInput, BrowserSessions, Approval, Artifact, ImageUpload, FileUpload, BrowserView, ComputerInfo, Connector, ConnectorInput, ConnectorPatch, ConnectorScope, ConnectorTool, HarnessMcp, Conversation, EngineId, Invite, Memory, Person, PersonAccess, Role, MemoryScope, Message, Step, Routine, RoutineInput, Report, Settings, SetupState, LoginKey, LoginScreen, LocalSkill, Skill, SkillInput, SkillVersion, Trigger, UsageReport, LocalInfo, VoiceModelId, VoiceStatus, ProposalsResult, AgentApp } from './types'
 import type { AccountState } from './account'
+import type { RealtimeConfigView, RealtimeProviderId, RealtimeSessionGrant, VoiceProviderSettings } from './realtime'
 import type { SocialLinks } from './social'
 import type { StoreAccount, StoreEntry, StoreLang, StorePublication, StoreSubmission } from './store-data'
 import type { StoreAdded, StoreReview } from './store-plan'
@@ -135,6 +136,9 @@ export interface Api {
   voiceDownload(p: { model: VoiceModelId }): void // in the background; 'voice' events say how it goes
   voiceCancelDownload(): void
   voiceRemoveModel(p: { model: VoiceModelId }): void
+  realtimeStatus(): Promise<RealtimeConfigView>
+  realtimeConfigure(p: { enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView>
+  realtimeStart(p: { conversationId?: string }): Promise<RealtimeSessionGrant>
   localPath(p: { messageId: string; path: string }): LocalInfo | null // what a path this agent cited can do; null: it stays text
   openLocal(p: { messageId: string; path: string; how: 'open' | 'reveal' }): void
   // not opened: no terminal to open, the person runs the command. screen: the caller can show the

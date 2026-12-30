@@ -132,6 +132,8 @@ export const NEEDS: Record<Method, Need> = {
   voiceStatus: 'anyone',
   transcribe: 'anyone',
   cancelTranscribe: 'anyone',
+  realtimeStatus: 'anyone',
+  realtimeStart: 'anyone',
   editSummary: 'anyone',
   summarizeNow: 'anyone',
   editThreadSummary: 'anyone',
@@ -376,6 +378,7 @@ export const NEEDS: Record<Method, Need> = {
   voiceDownload: 'admin',
   voiceCancelDownload: 'admin',
   voiceRemoveModel: 'admin',
+  realtimeConfigure: 'admin',
   // what an agent's page shows about the apps, read-only (a server has none: it says so)
   desktopStatus: 'anyone',
   installedApps: 'anyone',

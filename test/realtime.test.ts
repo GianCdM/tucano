@@ -1,0 +1,221 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { buildRealtimeContext, geminiProvider, selectRecentTurns } from '../src/core/realtime'
+import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeSessionGrant } from '../src/shared/realtime'
+import { setLang } from '../src/shared/lang'
+import type { Agent, Message, Settings } from '../src/shared/types'
+import type { Snapshot } from '../src/shared/rpc'
+import { bootCore } from './helpers/core'
+
+const makeAgent = (overrides: Partial<Agent> & { id: string; handle: string; name: string }): Agent => ({
+  role: 'Generalist',
+  instructions: '',
+  modelId: 'sonnet',
+  effort: 'medium',
+  limit: 0,
+  used: 0,
+  grants: {},
+  memory: 'read',
+  computer: false,
+  archived: false,
+  color: 'sky',
+  ...overrides
+})
+
+const makeMsg = (overrides: Partial<Message> & { id: string; text: string; at: number }): Message => ({
+  conversationId: 'c1',
+  author: { kind: 'person', id: 'me' },
+  ...overrides
+})
+
+describe('realtime voice helpers', () => {
+  afterEach(() => {
+    setLang('en')
+    vi.restoreAllMocks()
+  })
+
+  it('resolves per-provider context presets and custom overrides', () => {
+    const geminiDefault = resolveVoiceContext('gemini')
+    expect(geminiDefault.preset).toBe('compact')
+    expect(geminiDefault.recentTurns).toBe(6)
+    expect(geminiDefault.agentDetail).toBe('compact')
+
+    const openaiDefault = resolveVoiceContext('openai')
+    expect(openaiDefault.preset).toBe('balanced')
+    expect(openaiDefault.recentTurns).toBe(12)
+
+    const extended = resolveVoiceContext('gemini', { contextPreset: 'extended', recentTurns: 30, compressionTokens: 500 })
+    expect(extended.preset).toBe('extended')
+    expect(extended.recentTurns).toBe(30)
+    expect(extended.agentDetail).toBe('full')
+    expect(extended.compressionTokens).toBe(2048) // clamped to minimum
+  })
+
+  it('selects recent turns within turn and character limits', () => {
+    const msgs: Message[] = [
+      makeMsg({ id: 'm1', text: 'first message', at: 100 }),
+      makeMsg({ id: 'm2', author: { kind: 'agent', id: 'a1' }, text: 'second reply', at: 200 }),
+      makeMsg({ id: 'm3', text: 'thread reply', threadId: 'm1', at: 250 }),
+      makeMsg({ id: 'm4', text: 'latest question', at: 300 })
+    ]
+
+    const turns = selectRecentTurns(msgs, 2, 1000)
+    expect(turns).toHaveLength(2)
+    expect(turns[0]).toEqual({ role: 'assistant', text: 'second reply', at: 200 })
+    expect(turns[1]).toEqual({ role: 'user', text: 'latest question', at: 300 })
+
+    const tiny = selectRecentTurns(msgs, 10, 20)
+    expect(tiny).toHaveLength(1)
+    expect(tiny[0]!.text).toBe('latest question')
+  })
+
+  it('builds minimal localized context and excludes archived or tuca agents', () => {
+    const agents = [
+      makeAgent({ id: 'a1', handle: 'faro', name: 'Faro', role: 'Web search specialist', instructions: 'Uses Firecrawl' }),
+      makeAgent({ id: 'a2', handle: 'old', name: 'Old', role: 'Retired', archived: true }),
+      makeAgent({ id: 'a3', handle: 'tuca', name: 'Tuca', role: 'Helper', kind: 'tuca' })
+    ]
+
+    const enCompact = buildRealtimeContext({
+      agents,
+      messages: [],
+      language: 'en',
+      personName: 'Alex',
+      recentTurns: 6,
+      maxHistoryChars: 4000,
+      agentDetail: 'compact'
+    })
+    expect(enCompact.systemPrompt).toContain('Alex')
+    expect(enCompact.systemPrompt).toContain('@faro (Faro): Web search specialist')
+    expect(enCompact.systemPrompt).not.toContain('Uses Firecrawl')
+    expect(enCompact.systemPrompt).not.toContain('@old')
+    expect(enCompact.systemPrompt).not.toContain('@tuca')
+
+    const enFull = buildRealtimeContext({
+      agents,
+      messages: [],
+      language: 'en',
+      recentTurns: 6,
+      maxHistoryChars: 4000,
+      agentDetail: 'full'
+    })
+    expect(enFull.systemPrompt).toContain('Uses Firecrawl')
+  })
+
+  it('mints Gemini ephemeral token with v1alpha and falls back to v1beta on 404', async () => {
+    const calls: string[] = []
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const s = String(url)
+      calls.push(s)
+      expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('secret-key')
+      if (s.includes('/v1alpha/')) {
+        return new Response(JSON.stringify({ error: { message: 'not found' } }), { status: 404 })
+      }
+      return new Response(
+        JSON.stringify({ name: 'auth_tokens/ephemeral-123', expireTime: '2027-01-01T00:00:00Z' }),
+        { status: 200 }
+      )
+    })
+
+    const grant = await geminiProvider.mintSession(
+      {
+        apiKey: 'secret-key',
+        model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+        idleTimeoutSec: 60,
+        conversationId: 'conv-1',
+        systemPrompt: 'sys',
+        recentTurns: [],
+        tools: [],
+        compressionTokens: 8192
+      },
+      fetchMock
+    )
+
+    expect(calls).toHaveLength(2)
+    expect(grant.transport).toBe('websocket')
+    if (grant.transport === 'websocket') {
+      expect(grant.token).toBe('auth_tokens/ephemeral-123')
+      expect(grant.url).toContain('v1beta.GenerativeService.BidiGenerateContentConstrained')
+      expect(grant.model).toBe('models/gemini-2.5-flash-native-audio-preview-12-2025')
+      expect(grant.compressionTokens).toBe(8192)
+    }
+  })
+})
+
+describe('realtime RPC integration in core', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('stores keys only in Secrets, keeps per-provider presets, and starts a dedicated conversation', async () => {
+    const core = await bootCore()
+    const client = core.connect()
+
+    const initial = await client.call<RealtimeConfigView>('realtimeStatus')
+    expect(initial.enabled).toBe(false)
+    expect(initial.provider).toBe('gemini')
+    expect(initial.keys.gemini).toBe(false)
+    expect(initial.providers.gemini.contextPreset).toBe('compact')
+    expect(initial.providers.openai.contextPreset).toBe('balanced')
+
+    // Missing key fails cleanly
+    await expect(client.call('realtimeStart', {})).rejects.toThrow()
+
+    // Save key + enable + change Gemini preset without touching OpenAI
+    const configured = await client.call<RealtimeConfigView>('realtimeConfigure', {
+      enabled: true,
+      provider: 'gemini',
+      apiKey: 'gm-live-secret-123',
+      idleTimeoutSec: 90,
+      providerSettings: { contextPreset: 'balanced' }
+    })
+    expect(configured.enabled).toBe(true)
+    expect(configured.keys.gemini).toBe(true)
+    expect(configured.idleTimeoutSec).toBe(90)
+    expect(configured.providers.gemini.contextPreset).toBe('balanced')
+    expect(configured.providers.openai.contextPreset).toBe('balanced')
+
+    // Verify raw API key never appears in settings snapshot
+    const snap = await client.call<Snapshot>('snapshot')
+    const settingsJson = JSON.stringify(snap.settings as Settings)
+    expect(settingsJson).not.toContain('gm-live-secret-123')
+    expect(snap.settings.realtimeKeys?.gemini).toBe(true)
+
+    // Stub fetch for Gemini ephemeral token endpoint
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ name: 'auth_tokens/tok-xyz', expireTime: '2027-01-01T00:00:00Z' }), {
+          status: 200
+        })
+      )
+    )
+
+    const grant = await client.call<RealtimeSessionGrant>('realtimeStart', {})
+    expect(grant.provider).toBe('gemini')
+    expect(grant.transport).toBe('websocket')
+    expect(grant.idleTimeoutSec).toBe(90)
+    expect(grant.conversationId).toBeTruthy()
+    if (grant.transport === 'websocket') {
+      expect(grant.token).toBe('auth_tokens/tok-xyz')
+    }
+
+    // Dedicated receptionist conversation exists, is proactive: false, and has no auto-called members
+    const afterSnap = await client.call<Snapshot>('snapshot')
+    const conv = afterSnap.conversations.find((c) => c.id === grant.conversationId)
+    expect(conv).toBeDefined()
+    expect(conv?.name).toBe(REALTIME_CONVERSATION_NAME)
+    expect(conv?.proactive).toBe(false)
+    expect(conv?.members).toEqual([])
+
+    // Subsequent start reuses the same conversation
+    const grant2 = await client.call<RealtimeSessionGrant>('realtimeStart', {})
+    expect(grant2.conversationId).toBe(grant.conversationId)
+
+    // Clearing key removes it from Secrets
+    const cleared = await client.call<RealtimeConfigView>('realtimeConfigure', {
+      provider: 'gemini',
+      clearKey: true
+    })
+    expect(cleared.keys.gemini).toBe(false)
+  })
+})

@@ -19,6 +19,17 @@ import { DocInboxSections } from './docs/DocInbox'
 import { AgentVaultKeys, AgentVaultLogins } from './Vault'
 import { COFRE } from '../../../shared/vault'
 import {
+  DEFAULT_IDLE_TIMEOUT_SEC,
+  DEFAULT_REALTIME_PROVIDER,
+  REALTIME_PROVIDER_DEFAULTS,
+  VOICE_CONTEXT_PRESETS,
+  resolveVoiceContext,
+  type RealtimeProviderId,
+  type VoiceContextPreset,
+  type VoiceProviderSettings
+} from '../../../shared/realtime'
+import { VoiceConversationModal } from './VoiceConversation'
+import {
   isLeve,
   agentById,
   harnessNoticeSeen,
@@ -27,6 +38,7 @@ import {
   newAgentDraft,
   openDm,
   refreshEngines,
+  realtimeConfigure,
   saveAgent,
   settleDraft,
   toast,
@@ -4336,6 +4348,239 @@ function VoiceCard(): ReactNode {
 // One subject of the page, from settings-structure.ts: its tile and name over its cards. A part that
 // lives in another component or file is wrapped the same way, so the jump row and the search can
 // take the page to it.
+function VoiceConversationCard(): ReactNode {
+  const realtime = useStore((s) => s.settings.realtime)
+  const keys = useStore((s) => s.settings.realtimeKeys)
+  const enabled = !!realtime?.enabled
+  const provider: RealtimeProviderId = realtime?.provider ?? DEFAULT_REALTIME_PROVIDER
+  const idleTimeoutSec = realtime?.idleTimeoutSec ?? DEFAULT_IDLE_TIMEOUT_SEC
+  const pSettings: VoiceProviderSettings = realtime?.providers?.[provider] ?? {}
+  const resolved = resolveVoiceContext(provider, pSettings)
+  const hasKey = !!keys?.[provider]
+
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [advanced, setAdvanced] = useState(false)
+  const [liveOpen, setLiveOpen] = useState(false)
+
+  const apply = async (patch: Parameters<typeof realtimeConfigure>[0]): Promise<void> => {
+    setSaving(true)
+    setError('')
+    try {
+      await realtimeConfigure(patch)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const presetLabel = (p: VoiceContextPreset): string =>
+    p === 'compact'
+      ? L('ui.voiceConversation.presetCompact')
+      : p === 'balanced'
+        ? L('ui.voiceConversation.presetBalanced')
+        : L('ui.voiceConversation.presetExtended')
+
+  const presetHint = (p: VoiceContextPreset): string =>
+    p === 'compact'
+      ? L('ui.voiceConversation.presetCompactHint')
+      : p === 'balanced'
+        ? L('ui.voiceConversation.presetBalancedHint')
+        : L('ui.voiceConversation.presetExtendedHint')
+
+  return (
+    <Card title={L('ui.voiceConversation.title')} section="app-voice-conversation" lead={L('ui.voiceConversation.settingsLead')}>
+      <div className="voice-conv-settings">
+        <label className="row row--center small">
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={saving}
+            onChange={(e) => void apply({ enabled: e.target.checked, provider })}
+          />
+          {L('ui.voiceConversation.enableLabel')}
+        </label>
+
+        <Field label={L('ui.voiceConversation.providerLabel')}>
+          <div className="voice-setup__choices" role="radiogroup" aria-label={L('ui.voiceConversation.providerLabel')}>
+            {(['gemini', 'openai'] as const).map((id) => {
+              const spec = REALTIME_PROVIDER_DEFAULTS[id]
+              const selected = provider === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={!spec.supported || saving}
+                  className={`voice-choice ${selected ? 'is-on' : ''}`}
+                  onClick={() => void apply({ provider: id })}
+                >
+                  <span>
+                    <b>{id === 'gemini' ? 'Gemini Live' : 'OpenAI'}</b>
+                    {!spec.supported && <span className="muted"> · {L('ui.voiceConversation.comingSoon')}</span>}
+                  </span>
+                  <small>{id === 'gemini' ? L('ui.voiceConversation.providerGeminiHint') : L('ui.voiceConversation.providerOpenaiHint')}</small>
+                </button>
+              )
+            })}
+          </div>
+        </Field>
+
+        <Field
+          label={L('ui.voiceConversation.apiKeyLabel')}
+          hint={hasKey ? L('ui.voiceConversation.apiKeySavedHint') : L('ui.voiceConversation.apiKeyEmptyHint')}
+          error={error}
+        >
+          <div className="row row--center gap-sm">
+            <input
+              type="password"
+              value={apiKeyDraft}
+              placeholder={hasKey ? '••••••••••••••••' : L('ui.voiceConversation.apiKeyPlaceholder')}
+              onChange={(e) => setApiKeyDraft(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              disabled={saving || !apiKeyDraft.trim()}
+              onClick={() => {
+                const k = apiKeyDraft.trim()
+                if (!k) return
+                setApiKeyDraft('')
+                void apply({ provider, apiKey: k })
+              }}
+            >
+              {L('ui.voiceConversation.saveKey')}
+            </button>
+            {hasKey && (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={saving}
+                onClick={() => void apply({ provider, clearKey: true })}
+              >
+                {L('ui.voiceConversation.removeKey')}
+              </button>
+            )}
+          </div>
+        </Field>
+
+        <Field label={L('ui.voiceConversation.contextSizeLabel')} hint={L('ui.voiceConversation.contextSizeHint')}>
+          <div className="voice-setup__choices" role="radiogroup" aria-label={L('ui.voiceConversation.contextSizeLabel')}>
+            {VOICE_CONTEXT_PRESETS.map((p) => (
+              <button
+                key={p}
+                type="button"
+                role="radio"
+                aria-checked={resolved.preset === p}
+                disabled={saving}
+                className={`voice-choice ${resolved.preset === p ? 'is-on' : ''}`}
+                onClick={() => void apply({ provider, providerSettings: { contextPreset: p } })}
+              >
+                <span><b>{presetLabel(p)}</b></span>
+                <small>{presetHint(p)}</small>
+              </button>
+            ))}
+          </div>
+        </Field>
+
+        <Field label={L('ui.voiceConversation.idleTimeoutLabel')} hint={L('ui.voiceConversation.idleTimeoutHint')}>
+          <select
+            value={String(idleTimeoutSec)}
+            disabled={saving}
+            onChange={(e) => void apply({ provider, idleTimeoutSec: Number(e.target.value) })}
+          >
+            {[30, 60, 90, 120, 180].map((sec) => (
+              <option key={sec} value={String(sec)}>
+                {L('ui.voiceConversation.secondsOption', { seconds: String(sec) })}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <div className="voice-prefs__row">
+          {enabled && hasKey && (
+            <button type="button" className="btn btn--primary btn--sm" onClick={() => setLiveOpen(true)}>
+              <Icon name="phone" size={14} /> {L('ui.voiceConversation.talkByVoice')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="voice-advanced__toggle small muted"
+            aria-expanded={advanced}
+            onClick={() => setAdvanced(!advanced)}
+          >
+            {L('ui.pages.advanced')}
+          </button>
+        </div>
+
+        {advanced && (
+          <div className="voice-advanced__body">
+            <Field label={L('ui.voiceConversation.modelLabel')} hint={REALTIME_PROVIDER_DEFAULTS[provider].defaultModel}>
+              <input
+                key={`rt-model-${provider}`}
+                defaultValue={pSettings.model ?? ''}
+                placeholder={REALTIME_PROVIDER_DEFAULTS[provider].defaultModel}
+                onBlur={(e) => void apply({ provider, providerSettings: { model: e.target.value.trim() || undefined } })}
+              />
+            </Field>
+            <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={L('ui.voiceConversation.voiceNameHint')}>
+              <input
+                key={`rt-voice-${provider}`}
+                defaultValue={pSettings.voice ?? ''}
+                placeholder="Puck"
+                onBlur={(e) => void apply({ provider, providerSettings: { voice: e.target.value.trim() || undefined } })}
+              />
+            </Field>
+            <Field label={L('ui.voiceConversation.recentTurnsLabel')}>
+              <input
+                key={`rt-turns-${provider}-${resolved.preset}`}
+                type="number"
+                min={0}
+                max={100}
+                defaultValue={String(pSettings.recentTurns ?? resolved.recentTurns)}
+                onBlur={(e) => {
+                  const n = Number(e.target.value)
+                  if (Number.isFinite(n)) void apply({ provider, providerSettings: { recentTurns: n } })
+                }}
+              />
+            </Field>
+            <Field label={L('ui.voiceConversation.maxHistoryCharsLabel')}>
+              <input
+                key={`rt-chars-${provider}-${resolved.preset}`}
+                type="number"
+                min={500}
+                max={100000}
+                defaultValue={String(pSettings.maxHistoryChars ?? resolved.maxHistoryChars)}
+                onBlur={(e) => {
+                  const n = Number(e.target.value)
+                  if (Number.isFinite(n)) void apply({ provider, providerSettings: { maxHistoryChars: n } })
+                }}
+              />
+            </Field>
+            <Field label={L('ui.voiceConversation.compressionTokensLabel')} hint={L('ui.voiceConversation.compressionTokensHint')}>
+              <input
+                key={`rt-comp-${provider}-${resolved.preset}`}
+                type="number"
+                min={2048}
+                max={128000}
+                defaultValue={String(pSettings.compressionTokens ?? resolved.compressionTokens)}
+                onBlur={(e) => {
+                  const n = Number(e.target.value)
+                  if (Number.isFinite(n)) void apply({ provider, providerSettings: { compressionTokens: n } })
+                }}
+              />
+            </Field>
+          </div>
+        )}
+      </div>
+      {liveOpen && createPortal(<VoiceConversationModal onClose={() => setLiveOpen(false)} />, document.body)}
+    </Card>
+  )
+}
+
 function SectionAnchor({ id, sections, children }: { id: SettingsSectionId; sections: readonly SettingsSection[]; children: ReactNode }): ReactNode {
   const section = sections.find((s) => s.id === id)
   return section ? <SettingsSubject section={section}>{children}</SettingsSubject> : null
@@ -4567,6 +4812,8 @@ export function SettingsPage(): ReactNode {
         )}
 
         {on('geral') && admin && <SectionAnchor id="app-dictation" sections={structure}><VoiceCard /></SectionAnchor>}
+
+        {on('geral') && admin && <SectionAnchor id="app-voice-conversation" sections={structure}><VoiceConversationCard /></SectionAnchor>}
 
         {on('geral') && (
           <SectionAnchor id="app-conversation" sections={structure}>
