@@ -246,7 +246,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
       if (content.inputTranscription?.text) {
         this.resetIdleTimer()
-        this.lastInputText = (this.lastInputText + content.inputTranscription.text).trim()
+        // Pieces carry their own spacing (one may end in a space, another cut a word in half): kept raw,
+        // trimmed only where the line is shown and saved.
+        this.lastInputText += content.inputTranscription.text
         this.onEvent?.({
           type: 'transcript',
           role: 'user',
@@ -258,7 +260,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
       if (content.outputTranscription?.text) {
         this.resetIdleTimer()
-        this.lastOutputText = (this.lastOutputText + content.outputTranscription.text).trim()
+        this.lastOutputText += content.outputTranscription.text
         this.onEvent?.({
           type: 'transcript',
           role: 'assistant',
@@ -277,11 +279,11 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       }
 
       if (content.turnComplete) {
-        if (this.lastInputText) {
+        if (this.lastInputText.trim()) {
           this.onEvent?.({ type: 'transcript', role: 'user', text: this.lastInputText, final: true })
           this.lastInputText = ''
         }
-        if (this.lastOutputText) {
+        if (this.lastOutputText.trim()) {
           this.onEvent?.({ type: 'transcript', role: 'assistant', text: this.lastOutputText, final: true })
           this.lastOutputText = ''
         }
