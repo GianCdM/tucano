@@ -27,7 +27,7 @@ vi.mock('../src/renderer/src/voice', () => ({
   canRecord: () => true
 }))
 
-import { mergeTranscript, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
+import { AGENT_SLOW_MS, AGENT_START_MS, mergeTranscript, waitingNote, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
 import { shownMessages } from '../src/renderer/src/routine-runs'
 import type { Message } from '../src/shared/types'
 
@@ -132,5 +132,21 @@ describe('VoiceConversation UI', () => {
     // The next turn starts new lines.
     ev('user', 'Valeu', false)
     expect(items).toHaveLength(3)
+  })
+
+  // Eco said it was monitoring a request no agent had taken, for minutes: a wait now has its heads-ups.
+  it('tells Eco when a called agent has not started, and once when it is slow', () => {
+    const p = { messageId: 'm', conversationId: 'c-geral', targetName: '#geral', agentId: 'nina', agentName: 'Nina', dispatchedAt: 0 }
+    expect(waitingNote(p, false, AGENT_START_MS - 1)).toBeNull()
+    const notStarted = waitingNote(p, false, AGENT_START_MS)
+    expect(notStarted?.told).toBe('not_started')
+    expect(notStarted?.note).toContain('Nina has not picked up the request in #geral')
+    // Said once: the same wait doesn't repeat it.
+    expect(waitingNote({ ...p, told: 'not_started' }, false, AGENT_SLOW_MS * 3)).toBeNull()
+    // Working: nothing until it's slow, then once.
+    expect(waitingNote(p, true, AGENT_SLOW_MS - 1)).toBeNull()
+    expect(waitingNote(p, true, AGENT_SLOW_MS)?.told).toBe('slow')
+    expect(waitingNote({ ...p, told: 'not_started' }, true, AGENT_SLOW_MS)?.told).toBe('slow')
+    expect(waitingNote({ ...p, told: 'slow' }, true, AGENT_SLOW_MS * 3)).toBeNull()
   })
 })

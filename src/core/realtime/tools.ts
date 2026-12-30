@@ -18,6 +18,11 @@ export const buildRealtimeTools = (): RealtimeToolDecl[] => [
         text: {
           type: 'string',
           description: L('core.realtime.tool.sendMessage.text')
+        },
+        agents: {
+          type: 'array',
+          items: { type: 'string' },
+          description: L('core.realtime.tool.sendMessage.agents')
         }
       },
       required: ['to', 'text']
