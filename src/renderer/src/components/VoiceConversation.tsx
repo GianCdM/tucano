@@ -58,9 +58,53 @@ export function waitingNote(p: PendingAgentRun, started: boolean, now: number): 
     return { told: 'not_started', note: `[Agent update] ${who} has not picked up the request in ${p.targetName} yet. Tell the user right away that no one is working on it so far; do not say you are monitoring it.` }
   }
   if (started && p.told !== 'slow' && waited >= AGENT_SLOW_MS) {
-    return { told: 'slow', note: `[Agent update] ${who} is still working on the request in ${p.targetName}. Briefly tell the user it is taking a while and that you will tell them when it is done.` }
+    return { told: 'slow', note: `[Agent update] ${who} is still working on the request in ${p.targetName}. Briefly tell the user it is taking a while and that you will tell them when it is done; if they ask what it is doing, check with agent_activity.` }
   }
   return null
+}
+
+// One look at the requests a call waits on: what Eco is told now, and which are still waited on. Agents
+// answer a channel request in its thread, a DM one right below it; both are in the conversation's messages.
+// `notified` keeps the replies already told, so one is said once.
+export function checkPending(
+  pending: readonly PendingAgentRun[],
+  messages: Readonly<Record<string, readonly Message[] | undefined>>,
+  agentName: (id: string) => string | undefined,
+  now: number,
+  notified: Set<string>
+): { remaining: PendingAgentRun[]; notes: string[]; changed: boolean } {
+  const remaining: PendingAgentRun[] = []
+  const notes: string[] = []
+  let changed = false
+  for (const p of pending) {
+    const theirs = (messages[p.conversationId] ?? []).filter(
+      (m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && m.at >= p.dispatchedAt - 2000
+    )
+    const reply = theirs.find((m) => !notified.has(m.id) && (m.run ? m.run.status !== 'working' : m.text.trim().length > 0))
+    if (!reply) {
+      const due = waitingNote(p, theirs.length > 0, now)
+      if (due) {
+        changed = true
+        notes.push(due.note)
+        remaining.push({ ...p, told: due.told })
+      } else remaining.push(p)
+      continue
+    }
+    changed = true
+    notified.add(reply.id)
+    const who = (reply.author.kind === 'agent' && agentName(reply.author.id)) || p.agentName || p.targetName
+    const status = reply.run?.status ?? 'done'
+    if (status === 'waiting_approval') {
+      notes.push(`[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`)
+    } else if (status === 'waiting_input') {
+      notes.push(`[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`)
+    } else if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') {
+      notes.push(`[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`)
+    } else {
+      notes.push(`[Agent update] ${who} finished in ${p.targetName}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`)
+    }
+  }
+  return { remaining, notes, changed }
 }
 
 const formatClock = (seconds: number): string => {
@@ -211,6 +255,9 @@ export function VoiceConversationModal({
     setState('connecting')
     try {
       const grant = await realtimeStart(conversationId)
+      // Requests an earlier call sent that are still open: waited on here too, so their end is told.
+      pendingRunsRef.current = (grant.openRequests ?? []).map(({ at, ...run }) => ({ ...run, dispatchedAt: at }))
+      setPendingRuns(pendingRunsRef.current)
       activeConvIdRef.current = grant.conversationId
       setSessionConvId(grant.conversationId)
       const transport = createRealtimeTransport(grant)
@@ -241,52 +288,11 @@ export function VoiceConversationModal({
   // Watch store messages for async agent replies dispatched during this voice session.
   useEffect(() => {
     if (state === 'closed' || pendingRunsRef.current.length === 0) return
-    const remaining: PendingAgentRun[] = []
-    let changed = false
-
-    for (const pending of pendingRunsRef.current) {
-      const reply = (messages[pending.conversationId] ?? []).find(
-        (m) =>
-          m.conversationId === pending.conversationId &&
-          m.author.kind === 'agent' &&
-          (!pending.agentId || m.author.id === pending.agentId) &&
-          m.at >= pending.dispatchedAt - 2000 &&
-          !notifiedMsgsRef.current.has(m.id) &&
-          (m.run ? m.run.status !== 'working' : m.text.trim().length > 0)
-      )
-      if (!reply) {
-        const started = (messages[pending.conversationId] ?? []).some(
-          (m) => m.author.kind === 'agent' && (!pending.agentId || m.author.id === pending.agentId) && m.at >= pending.dispatchedAt - 2000
-        )
-        const due = waitingNote(pending, started, Date.now())
-        if (due) {
-          changed = true
-          transportRef.current?.injectNote(due.note)
-          remaining.push({ ...pending, told: due.told })
-        } else remaining.push(pending)
-        continue
-      }
-      changed = true
-      notifiedMsgsRef.current.add(reply.id)
-      const author = reply.author
-      const who = author.kind === 'agent' ? agents.find((a) => a.id === author.id)?.name || pending.targetName : pending.targetName
-      const status = reply.run?.status ?? 'done'
-      let note: string
-      if (status === 'waiting_approval') {
-        note = `[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`
-      } else if (status === 'waiting_input') {
-        note = `[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`
-      } else if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') {
-        note = `[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`
-      } else {
-        note = `[Agent update] ${who} finished in ${pending.targetName}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`
-      }
-      transportRef.current?.injectNote(note)
-    }
-
-    if (changed) {
-      pendingRunsRef.current = remaining
-      setPendingRuns(remaining)
+    const step = checkPending(pendingRunsRef.current, messages, (id) => agents.find((a) => a.id === id)?.name, Date.now(), notifiedMsgsRef.current)
+    for (const note of step.notes) transportRef.current?.injectNote(note)
+    if (step.changed) {
+      pendingRunsRef.current = step.remaining
+      setPendingRuns(step.remaining)
     }
   }, [agents, messages, state, elapsedSec]) // elapsedSec: re-checks the waits every second of the call
 

@@ -27,7 +27,7 @@ vi.mock('../src/renderer/src/voice', () => ({
   canRecord: () => true
 }))
 
-import { AGENT_SLOW_MS, AGENT_START_MS, mergeTranscript, waitingNote, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
+import { AGENT_SLOW_MS, AGENT_START_MS, checkPending, mergeTranscript, waitingNote, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
 import { shownMessages } from '../src/renderer/src/routine-runs'
 import type { Message } from '../src/shared/types'
 
@@ -148,5 +148,33 @@ describe('VoiceConversation UI', () => {
     expect(waitingNote(p, true, AGENT_SLOW_MS)?.told).toBe('slow')
     expect(waitingNote({ ...p, told: 'not_started' }, true, AGENT_SLOW_MS)?.told).toBe('slow')
     expect(waitingNote({ ...p, told: 'slow' }, true, AGENT_SLOW_MS * 3)).toBeNull()
+  })
+
+  // The call's own look at what it waits on, as the second-by-second watcher runs it: the heads-ups at
+  // 20 s and 2 min, and the reply the agent leaves in the request's thread.
+  it('watches a channel request through its thread, with the heads-ups on the way', () => {
+    const p = { messageId: 'req', conversationId: 'c-geral', targetName: '#geral', agentId: 'nina', agentName: 'Nina', dispatchedAt: 1_000 }
+    const notified = new Set<string>()
+    const name = (id: string): string | undefined => (id === 'nina' ? 'Nina' : undefined)
+    const at = (ms: number): number => 1_000 + ms
+    const nina = (over: Partial<Message>): Message => ({ id: 'r', conversationId: 'c-geral', author: { kind: 'agent', id: 'nina' }, text: '', at: at(25_000), threadId: 'req', ...over })
+
+    let step = checkPending([p], {}, name, at(AGENT_START_MS - 1), notified)
+    expect(step).toEqual({ remaining: [p], notes: [], changed: false })
+    step = checkPending([p], {}, name, at(AGENT_START_MS), notified)
+    expect(step.notes).toEqual([expect.stringContaining('Nina has not picked up the request in #geral yet')])
+    const told = step.remaining
+    expect(checkPending(told, {}, name, at(AGENT_START_MS + 5_000), notified).notes).toEqual([])
+
+    const working = { 'c-geral': [nina({ run: { status: 'working' } as Message['run'] })] }
+    expect(checkPending(told, working, name, at(AGENT_SLOW_MS - 1), notified).notes).toEqual([])
+    step = checkPending(told, working, name, at(AGENT_SLOW_MS), notified)
+    expect(step.notes).toEqual([expect.stringContaining('Nina is still working on the request in #geral')])
+    expect(checkPending(step.remaining, working, name, at(AGENT_SLOW_MS * 2), notified).notes).toEqual([])
+
+    const done = { 'c-geral': [nina({ text: 'Resumo pronto.', run: { status: 'done' } as Message['run'] })] }
+    step = checkPending(step.remaining, done, name, at(AGENT_SLOW_MS + 10_000), notified)
+    expect(step.notes).toEqual([expect.stringContaining('Nina finished in #geral: Resumo pronto.')])
+    expect(step.remaining).toEqual([])
   })
 })
