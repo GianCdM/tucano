@@ -24,7 +24,7 @@ export function tailOf(m: Message, all: Message[], inThread: boolean): Message[]
     if (x.author.kind === 'person') return straight
     if (x.author.kind === 'routine' || x.run?.routineAsk || x.id.startsWith('wa-')) return false
     if (x.run?.reach) return x.run.reach.sources.some((s) => !!s.messageId && mine.has(s.messageId))
-    if (x.author.kind === 'system') return straight
+    if (x.author.kind === 'system' || x.author.kind === 'voice') return straight
     const from = [x.run?.replyTo, x.run?.continues, x.run?.job].filter((id): id is string => !!id && id !== x.id)
     return from.length ? from.some((id) => mine.has(id)) : straight
   }

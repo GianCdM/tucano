@@ -146,6 +146,7 @@ export class WikiCurator {
     const id = m.author.kind === 'person' ? m.author.id : ''
     if (m.author.kind === 'person') return id === this.deps.db.ownerId?.() ? me : (this.deps.db.people?.({ removed: true }).find((p) => p.id === id)?.name ?? me)
     if (m.author.kind === 'routine') return L('core.wikiCurator.routine')
+    if (m.author.kind === 'voice') return L('core.realtime.voiceName')
     const agentId = m.author.kind === 'agent' ? m.author.id : ''
     return this.deps.db.agents().find((a) => a.id === agentId)?.name ?? L('core.wikiCurator.agent')
   }

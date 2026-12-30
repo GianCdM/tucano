@@ -597,7 +597,7 @@ export function proposalKey(p: Proposal): string {
 const RANK: Record<Proposal['kind'], number> = { team: 0, agent: 1, channel: 2, routine: 3, routines: 4, archive: 5 }
 export const applyOrder = (ps: Proposal[]): number[] => ps.map((_, i) => i).sort((a, b) => RANK[ps[a]!.kind] - RANK[ps[b]!.kind] || a - b)
 
-export type Author = { kind: 'person'; id: string } | { kind: 'agent'; id: string } | { kind: 'system' } | { kind: 'routine'; id: string }
+export type Author = { kind: 'person'; id: string } | { kind: 'agent'; id: string } | { kind: 'system' } | { kind: 'routine'; id: string } | { kind: 'voice' }
 
 // ---------- people ----------
 
@@ -754,6 +754,7 @@ export interface Message {
   editedAt?: number // when its person last changed what it says, or which version of it is shown
   version?: { n: number; of: number } // edited after an agent answered: the version shown (and read by the agents), of how many
   threadArchivedAt?: number // on the message that started a thread: set aside, one line in the conversation until something new is said in it
+  voiceSessionId?: string // messages spoken during a live voice call (grouped in a collapsible block in the UI)
 }
 
 // When a message was said: a reply when it ended, anything else when it was written. `at` stays when it

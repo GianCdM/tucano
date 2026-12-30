@@ -43,7 +43,7 @@ export class Titles {
     const { db } = this.deps
     const m = db.message(id)
     // A routine's run is called by the routine's name; a request short already needs nothing.
-    if (!m || m.title || m.author.kind === 'routine' || m.author.kind === 'system' || !m.text.trim() || titledAlready(m.text)) return undefined
+    if (!m || m.title || m.author.kind === 'routine' || m.author.kind === 'system' || m.author.kind === 'voice' || !m.text.trim() || titledAlready(m.text)) return undefined
     // A part whose asker named it is called that, with nothing to ask a model.
     const part = m.run?.delegation
     if (part?.piece) return this.keep(id, part.subject ? `${part.piece}: ${part.subject}` : part.piece)

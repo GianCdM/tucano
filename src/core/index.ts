@@ -4,7 +4,7 @@
 import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
-import { buildRealtimeConfigView, buildRealtimeContext, getRealtimeProvider, isRealtimeProvider, realtimeSecret, sanitizeProviderSettings } from './realtime'
+import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, getRealtimeProvider, isRealtimeProvider, realtimeSecret, sanitizeProviderSettings } from './realtime'
 import { DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings } from '../shared/realtime'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
@@ -4515,9 +4515,11 @@ const api: Handlers = {
     if (!apiKey) throw new Error(L('core.realtime.apiKeyMissing'))
 
     let convId = conversationId
+    let isDedicated = false
     if (convId) {
       reach(ctx, convId)
     } else {
+      isDedicated = true
       const existing = db.conversations().find(
         (c) =>
           !c.archived &&
@@ -4548,12 +4550,35 @@ const api: Handlers = {
     const pSettings = cfg.providers?.[providerId]
     const resolvedCtx = resolveVoiceContext(providerId, pSettings)
     const visibleAgents = agentsFor(db, ctx.person, db.agents())
+    const conv = db.conversation(convId)
+    // When opened inside a channel or DM, scope the primary context and agent list to that place
+    // so the receptionist speaks with the right context; from Settings, use the full visible team.
+    let contextAgents = visibleAgents
+    let activePlace: string | undefined
+    if (!isDedicated && conv) {
+      if (conv.kind === 'dm') {
+        const dmAgent = visibleAgents.find((a) => a.id === conv.name)
+        if (dmAgent) {
+          contextAgents = [dmAgent]
+          activePlace = L('core.realtime.placeDm', { name: dmAgent.name, handle: dmAgent.handle })
+        }
+      } else if (conv.kind === 'channel' && conv.name !== REALTIME_CONVERSATION_NAME) {
+        const memberSet = new Set(conv.members)
+        const channelAgents = visibleAgents.filter((a) => memberSet.has(a.id))
+        if (channelAgents.length > 0) contextAgents = channelAgents
+        const topic = conv.topic?.trim() ? ` — ${conv.topic.trim()}` : ''
+        activePlace = L('core.realtime.placeChannel', { name: `#${conv.name}${topic}` })
+      }
+    }
+
     const history = db.messages().filter((m) => m.conversationId === convId)
     const built = buildRealtimeContext({
-      agents: visibleAgents,
+      agents: contextAgents,
       messages: history,
       language: s.language,
       personName: ctx.person.name || s.workspaceName,
+      personAbout: ctx.person.about,
+      activePlace,
       recentTurns: resolvedCtx.recentTurns,
       maxHistoryChars: resolvedCtx.maxHistoryChars,
       agentDetail: resolvedCtx.agentDetail
@@ -4568,9 +4593,188 @@ const api: Handlers = {
       conversationId: convId,
       systemPrompt: built.systemPrompt,
       recentTurns: built.recentTurns,
-      tools: [],
+      tools: buildRealtimeTools(),
       compressionTokens: resolvedCtx.compressionTokens
     })
+  },
+
+  realtimeRecordTurn: ({ conversationId, role, text, sessionId, at }, ctx) => {
+    reach(ctx, conversationId)
+    const clean = text.trim()
+    if (!clean) return null
+    const id = randomUUID()
+    const cleanSession = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim().slice(0, 80) : undefined
+    // Persist directly to DB + emit without calling runner.send so voice turns never trigger
+    // the router or agents automatically. Assistant turns use author.kind = 'voice' (Eco/Echo)
+    // and share voiceSessionId with user turns so the UI folds them into a collapsible block
+    // while agents read them clearly labeled in core/context.ts.
+    const msg: Message = {
+      id,
+      conversationId,
+      author: role === 'user' ? { kind: 'person', id: ctx.person.id } : { kind: 'voice' },
+      text: clean.slice(0, 20_000),
+      at: typeof at === 'number' && Number.isFinite(at) ? at : Date.now(),
+      ...(role === 'user' ? { via: L('core.realtime.viaVoice') } : {}),
+      ...(cleanSession ? { voiceSessionId: cleanSession } : {})
+    }
+    db.saveMessage(msg)
+    emit({ type: 'message', message: msg })
+    return { id }
+  },
+
+  realtimeCallTool: async ({ conversationId, name, args }, ctx) => {
+    reach(ctx, conversationId)
+    const visibleAgents = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived && a.kind !== 'tuca')
+    const visibleConvs = db.conversations().filter((c) => !c.archived && !people.conversationError(ctx.person, c.id))
+    const norm = (v: string): string => v.trim().toLowerCase().replace(/^[@#]/, '')
+
+    const resolveTarget = (
+      raw: string
+    ): { conversationId: string; targetName: string; agentId?: string } | null => {
+      const q = norm(raw)
+      if (!q) return null
+      if (q === REALTIME_CONVERSATION_NAME || raw === conversationId) {
+        const current = db.conversation(conversationId)
+        return { conversationId, targetName: current?.label || current?.name || L('core.realtime.conversationTitle') }
+      }
+      const byId = visibleConvs.find((c) => c.id === raw.trim())
+      if (byId) {
+        const dmAgent = byId.kind === 'dm' ? visibleAgents.find((a) => a.id === byId.name) : undefined
+        return {
+          conversationId: byId.id,
+          targetName: dmAgent ? dmAgent.name : `#${byId.name}`,
+          ...(dmAgent ? { agentId: dmAgent.id } : {})
+        }
+      }
+      const byChan = visibleConvs.find((c) => c.kind === 'channel' && norm(c.name) === q)
+      if (byChan) return { conversationId: byChan.id, targetName: `#${byChan.name}` }
+      const byAgent = visibleAgents.find((a) => a.id === raw.trim() || norm(a.handle) === q || norm(a.name) === q)
+      if (byAgent) {
+        const dmId = dmFor(ctx, byAgent.id)
+        return { conversationId: dmId, targetName: byAgent.name, agentId: byAgent.id }
+      }
+      return null
+    }
+
+    try {
+      if (name === 'list_conversations') {
+        const items = visibleConvs
+          .filter((c) => c.kind === 'channel' || visibleAgents.some((a) => a.id === c.name))
+          .map((c) => {
+            const dmAgent = c.kind === 'dm' ? visibleAgents.find((a) => a.id === c.name) : undefined
+            return {
+              id: c.id,
+              kind: c.kind,
+              name: dmAgent ? `@${dmAgent.handle} (${dmAgent.name})` : `#${c.name}`
+            }
+          })
+        return { ok: true, output: { conversations: items } }
+      }
+
+      if (name === 'get_state') {
+        const inbox = people.inbox(ctx.person)
+        const pendingApprovals = db
+          .approvals()
+          .filter((a) => a.state === 'pending' && !people.conversationError(ctx.person, a.conversationId))
+          .map((a) => ({ id: a.id, tool: a.tool, why: a.why.slice(0, 300) }))
+        return {
+          ok: true,
+          output: {
+            agents: visibleAgents.map((a) => ({ id: a.id, handle: `@${a.handle}`, name: a.name, role: a.role })),
+            channels: visibleConvs
+              .filter((c) => c.kind === 'channel' && c.name !== REALTIME_CONVERSATION_NAME)
+              .map((c) => ({ id: c.id, name: `#${c.name}`, topic: c.topic ?? '' })),
+            pending_questions: inbox.questions.map((q) => ({
+              message: q.id,
+              conversationId: q.conversationId,
+              text: q.text.slice(0, 300)
+            })),
+            pending_approvals: pendingApprovals
+          }
+        }
+      }
+
+      if (name === 'read_conversation') {
+        const ref = typeof args['conversation'] === 'string' ? args['conversation'] : ''
+        const target = resolveTarget(ref)
+        if (!target) return { ok: false, error: `Conversation or agent not found: ${ref}` }
+        const rawLimit = typeof args['limit'] === 'number' && Number.isFinite(args['limit']) ? args['limit'] : 10
+        const limit = Math.max(1, Math.min(30, Math.round(rawLimit)))
+        const msgs = db
+          .messages()
+          .filter((m) => m.conversationId === target.conversationId && !m.threadId && m.text.trim())
+          .slice(-limit)
+          .map((m) => {
+            // The id is read outside the find() callback: TS drops the kind narrowing inside closures.
+            const agentName = (id: string): string => visibleAgents.find((a) => a.id === id)?.name || 'Agent'
+            const author =
+              m.author.kind === 'person'
+                ? db.person(m.author.id)?.name || 'User'
+                : m.author.kind === 'agent'
+                  ? agentName(m.author.id)
+                  : m.author.kind === 'voice'
+                    ? L('core.realtime.voiceName')
+                    : 'System'
+            return {
+              id: m.id,
+              at: m.at,
+              author,
+              text: m.text.length > 600 ? `${m.text.slice(0, 599)}…` : m.text,
+              ...(m.run && m.run.status !== 'done' ? { status: m.run.status } : {})
+            }
+          })
+        return { ok: true, output: { conversation: target.targetName, messages: msgs } }
+      }
+
+      if (name === 'send_message') {
+        const to = typeof args['to'] === 'string' ? args['to'] : ''
+        const text = typeof args['text'] === 'string' ? args['text'].trim() : ''
+        if (!text) return { ok: false, error: 'Message text is required.' }
+        const target = resolveTarget(to)
+        if (!target) return { ok: false, error: `Agent or channel not found: ${to}` }
+        if (db.conversationOwner(target.conversationId)?.archived) {
+          return { ok: false, error: 'Target conversation is archived.' }
+        }
+        const messageId = randomUUID()
+        bg(
+          runner.send(target.conversationId, text, [], undefined, ctx.person.id, {
+            id: messageId,
+            via: L('core.realtime.viaVoice')
+          }),
+          'realtimeSendMessage'
+        )
+        return {
+          ok: true,
+          output: {
+            status: 'dispatched',
+            messageId,
+            conversationId: target.conversationId,
+            target: target.targetName
+          },
+          dispatched: {
+            messageId,
+            conversationId: target.conversationId,
+            targetName: target.targetName,
+            ...(target.agentId ? { agentId: target.agentId } : {})
+          }
+        }
+      }
+
+      if (name === 'answer_question') {
+        const messageId = typeof args['message'] === 'string' ? args['message'].trim() : ''
+        const text = typeof args['text'] === 'string' ? args['text'].trim() : ''
+        if (!messageId || !text) return { ok: false, error: 'Both message id and answer text are required.' }
+        const m = db.message(messageId)
+        if (!m) return { ok: false, error: 'Question message not found.' }
+        reach(ctx, m.conversationId)
+        await runner.answer(messageId, text, ctx.person)
+        return { ok: true, output: { answered: true, messageId } }
+      }
+
+      return { ok: false, error: `Unknown tool: ${name}` }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   },
 
   updateSettings: ({ patch: { jevKey: _computed, classifierKeys: _computedKeys, realtimeKeys: _computedRealtimeKeys, telegram: _phone, accounts: _own, endpoint: _endpoint, telemetryOn: _usageOn, telemetryLock: _usageLock, ...all } }, ctx) => {

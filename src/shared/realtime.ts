@@ -106,6 +106,20 @@ export interface RealtimeToolDecl {
   parameters: Record<string, unknown>
 }
 
+export interface RealtimeDispatchedRun {
+  messageId: string
+  conversationId: string
+  targetName: string
+  agentId?: string
+}
+
+export interface RealtimeToolResult {
+  ok: boolean
+  output?: unknown
+  error?: string
+  dispatched?: RealtimeDispatchedRun
+}
+
 export type RealtimeSessionGrant =
   | {
       transport: 'websocket'

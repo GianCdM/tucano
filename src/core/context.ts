@@ -451,6 +451,7 @@ export function transcriptBlocks(opts: TranscriptOpts): { blocks: string[]; bloc
     // Sent by a harness over MCP: the answer is read there (src/core/mcp.ts).
     if (m.author.kind === 'person') return m.via ? L('core.context.personnameThroughVia', { personName: personName(m.author.id), via: m.via }) : personName(m.author.id)
     if (m.author.kind === 'system') return null
+    if (m.author.kind === 'voice') return L('core.realtime.voiceAuthorLabel')
     if (m.author.kind === 'routine') {
       const by = scheduler(m.author.id)
       return by === undefined ? L('core.context.routineDeletedTheChannels', { name: m.routine?.name, hasName: m.routine?.name != null }) : L('core.context.routineDeletedScheduledBy', { name: m.routine?.name, hasName: m.routine?.name != null, by })

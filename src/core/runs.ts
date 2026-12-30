@@ -3913,7 +3913,7 @@ ${note}`,
           const hits = searchThreads(db, convs.map((c) => c.id), query, msg.threadId, typeof args['limit'] === 'number' ? args['limit'] : 5, (m) => sees.visibleAt(requester, m))
           addSteps({ id: randomUUID(), label: L('core.runs.searchedThreads'), detail: `${query} · ${hits.length === 1 ? L('core.runs.n1Found') : L('core.runs.hitscountFound', { hitsCount: hits.length })}`, status: 'done', work: 'look' })
           if (!hits.length) return textResult(L('core.runs.noThreadWithBuscaTryOther', { query }))
-          const who = (m: Message): string => (m.author.kind === 'person' ? (named.find((p) => m.author.kind === 'person' && p.id === m.author.id)?.name ?? settings.workspaceName) : m.author.kind === 'agent' ? (db.agent(m.author.id)?.name ?? L('core.runs.agent2')) : L('core.runs.routine'))
+          const who = (m: Message): string => (m.author.kind === 'person' ? (named.find((p) => m.author.kind === 'person' && p.id === m.author.id)?.name ?? settings.workspaceName) : m.author.kind === 'agent' ? (db.agent(m.author.id)?.name ?? L('core.runs.agent2')) : m.author.kind === 'voice' ? L('core.realtime.voiceName') : L('core.runs.routine'))
           const lines = hits.map((h) => {
             const c = convs.find((x) => x.id === h.conversationId)
             const where = c?.kind === 'dm' ? L('core.runs.dm') : `#${c?.name ?? '?'}`

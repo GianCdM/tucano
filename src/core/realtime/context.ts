@@ -9,6 +9,8 @@ export interface BuildRealtimeContextInput {
   messages: readonly Message[]
   language: Lang
   personName?: string
+  personAbout?: string
+  activePlace?: string
   recentTurns: number
   maxHistoryChars: number
   agentDetail: VoiceAgentDetail
@@ -46,7 +48,12 @@ export function selectRecentTurns(
 ): RealtimeTurn[] {
   if (maxTurns <= 0 || maxChars <= 0) return []
   const chronological = [...messages]
-    .filter((m) => !m.threadId && m.text.trim().length > 0 && (m.author.kind === 'person' || m.author.kind === 'agent'))
+    .filter(
+      (m) =>
+        !m.threadId &&
+        m.text.trim().length > 0 &&
+        (m.author.kind === 'person' || m.author.kind === 'agent' || m.author.kind === 'voice')
+    )
     .sort((a, b) => a.at - b.at)
 
   const picked: RealtimeTurn[] = []
@@ -81,9 +88,16 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
     const who = input.personName?.trim()
       ? L('core.realtime.talkingToPerson', { name: input.personName.trim() })
       : ''
+    const about = input.personAbout?.trim()
+      ? L('core.realtime.personAbout', { about: oneLine(input.personAbout, 160) })
+      : ''
+    const where = input.activePlace?.trim()
+      ? L('core.realtime.activePlace', { place: oneLine(input.activePlace, 160) })
+      : ''
     return [
       L('core.realtime.systemPromptBase'),
-      who,
+      [who, about].filter(Boolean).join(' '),
+      where,
       L('core.realtime.teamHeader'),
       team
     ]

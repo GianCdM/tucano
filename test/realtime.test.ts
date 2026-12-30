@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildRealtimeContext, geminiProvider, selectRecentTurns } from '../src/core/realtime'
+import { buildRealtimeContext, buildRealtimeTools, geminiProvider, selectRecentTurns } from '../src/core/realtime'
 import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeSessionGrant } from '../src/shared/realtime'
 import { setLang } from '../src/shared/lang'
 import type { Agent, Message, Settings } from '../src/shared/types'
@@ -31,6 +31,13 @@ describe('realtime voice helpers', () => {
   afterEach(() => {
     setLang('en')
     vi.restoreAllMocks()
+  })
+
+  it('localizes live voice tool descriptions with the active language', () => {
+    setLang('pt')
+    expect(buildRealtimeTools()[0]?.description).toContain('Envia')
+    setLang('en')
+    expect(buildRealtimeTools()[0]?.description).toContain('Sends')
   })
 
   it('resolves per-provider context presets and custom overrides', () => {
@@ -146,7 +153,7 @@ describe('realtime RPC integration in core', () => {
     vi.unstubAllGlobals()
   })
 
-  it('stores keys only in Secrets, keeps per-provider presets, and starts a dedicated conversation', async () => {
+  it('stores keys only in Secrets, keeps per-provider presets, and starts a dedicated conversation', { timeout: 60_000 }, async () => {
     const core = await bootCore()
     const client = core.connect()
 
@@ -207,9 +214,89 @@ describe('realtime RPC integration in core', () => {
     expect(conv?.proactive).toBe(false)
     expect(conv?.members).toEqual([])
 
-    // Subsequent start reuses the same conversation
+    // Subsequent start reuses the same conversation and includes all voice tools
     const grant2 = await client.call<RealtimeSessionGrant>('realtimeStart', {})
     expect(grant2.conversationId).toBe(grant.conversationId)
+    expect(grant2.tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(['send_message', 'read_conversation', 'list_conversations', 'get_state', 'answer_question', 'end_conversation'])
+    )
+
+    // Stage 2: recording voice turns persists to DB with author.kind = 'voice' and voiceSessionId
+    // without triggering agent runs, and selectRecentTurns replays them on reconnect
+    const recUser = await client.call<{ id: string } | null>('realtimeRecordTurn', {
+      conversationId: grant.conversationId,
+      role: 'user',
+      text: 'Oi, tudo bem?',
+      sessionId: 'sess-1'
+    })
+    const recAst = await client.call<{ id: string } | null>('realtimeRecordTurn', {
+      conversationId: grant.conversationId,
+      role: 'assistant',
+      text: 'Tudo ótimo! Em que posso ajudar?',
+      sessionId: 'sess-1'
+    })
+    expect(recUser?.id).toBeTruthy()
+    expect(recAst?.id).toBeTruthy()
+
+    const snapAfterVoice = await client.call<{ messages: Array<{ id: string; author: { kind: string }; voiceSessionId?: string }> }>('snapshot', {})
+    const savedAst = snapAfterVoice.messages.find((m) => m.id === recAst?.id)
+    const savedUser = snapAfterVoice.messages.find((m) => m.id === recUser?.id)
+    expect(savedAst?.author.kind).toBe('voice')
+    expect(savedAst?.voiceSessionId).toBe('sess-1')
+    expect(savedUser?.voiceSessionId).toBe('sess-1')
+
+    const grantWithHistory = await client.call<RealtimeSessionGrant>('realtimeStart', {})
+    expect(grantWithHistory.systemPrompt).toMatch(/\b(Eco|Echo)\b/)
+    expect(grantWithHistory.recentTurns.map((t) => `${t.role}:${t.text}`)).toEqual([
+      'user:Oi, tudo bem?',
+      'assistant:Tudo ótimo! Em que posso ajudar?'
+    ])
+
+    // Channel-scoped voice session: uses the channel's own context and member agents
+    const channelId = await client.call<string>('createChannel', { name: 'pesquisa' })
+    await client.call('realtimeRecordTurn', {
+      conversationId: channelId,
+      role: 'user',
+      text: 'Contexto do canal pesquisa'
+    })
+    const channelGrant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: channelId })
+    expect(channelGrant.conversationId).toBe(channelId)
+    expect(channelGrant.systemPrompt).toContain('#pesquisa')
+    expect(channelGrant.recentTurns.some((t) => t.text === 'Contexto do canal pesquisa')).toBe(true)
+
+    // Stage 3: internal tools (list_conversations, get_state, read_conversation, send_message)
+    const listed = await client.call<{ ok: boolean; output?: { conversations: Array<{ name: string }> } }>('realtimeCallTool', {
+      conversationId: grant.conversationId,
+      name: 'list_conversations',
+      args: {}
+    })
+    expect(listed.ok).toBe(true)
+    expect(listed.output?.conversations.some((c) => c.name === '#pesquisa')).toBe(true)
+
+    const stateRes = await client.call<{ ok: boolean; output?: { channels: Array<{ name: string }> } }>('realtimeCallTool', {
+      conversationId: grant.conversationId,
+      name: 'get_state',
+      args: {}
+    })
+    expect(stateRes.ok).toBe(true)
+    expect(stateRes.output?.channels.some((c) => c.name === '#pesquisa')).toBe(true)
+
+    const readRes = await client.call<{ ok: boolean; output?: { messages: Array<{ text: string }> } }>('realtimeCallTool', {
+      conversationId: grant.conversationId,
+      name: 'read_conversation',
+      args: { conversation: '#pesquisa', limit: 5 }
+    })
+    expect(readRes.ok).toBe(true)
+    expect(readRes.output?.messages.some((m) => m.text === 'Contexto do canal pesquisa')).toBe(true)
+
+    const sendRes = await client.call<{ ok: boolean; dispatched?: { conversationId: string; targetName: string } }>('realtimeCallTool', {
+      conversationId: grant.conversationId,
+      name: 'send_message',
+      args: { to: '#pesquisa', text: 'Pesquise o tema X' }
+    })
+    expect(sendRes.ok).toBe(true)
+    expect(sendRes.dispatched?.conversationId).toBe(channelId)
+    expect(sendRes.dispatched?.targetName).toBe('#pesquisa')
 
     // Clearing key removes it from Secrets
     const cleared = await client.call<RealtimeConfigView>('realtimeConfigure', {

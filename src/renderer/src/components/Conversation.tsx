@@ -141,7 +141,7 @@ import { COFRE } from '../../../shared/vault'
 import { PanelResize } from './SidebarResize'
 import { canRecord, NoSound, record, type Recording } from '../voice'
 import { useVoice, VoicePopover } from './VoiceSetup'
-import { VoiceConversationButton } from './VoiceConversation'
+import { VoiceConversationButton, VoiceMessageRow, VoiceSessionBlock } from './VoiceConversation'
 import { ArtifactCard, BrowserCard, ServiceCard, SidePanel, WidenButton } from './Panel'
 import { onComposerImages } from '../composer-attach'
 import { describeRoutine, when } from './Routines'
@@ -813,6 +813,7 @@ function ConversationRows({ rootId, messages: all, replies, older, conversationI
       {visible.map((item, i) => {
         if (item.kind === 'no-news') return <NoNewsLine key={item.key} line={item} focus={holder === item ? focus : undefined} replies={replies} />
         if (item.kind === 'backstage') return <BackstageLine key={item.key} line={item} focus={holder === item ? focus : undefined} row={backstageRow} />
+        if (item.kind === 'voice-session') return <VoiceSessionBlock key={item.key} messages={item.messages} focus={holder === item ? focus : undefined} />
         const m = item.message
         if (obvious.has(m.id) || chain.hidden.has(m.id)) return null
         const shelved = replies && (m.threadArchivedAt ? m : item.ask?.threadArchivedAt ? item.ask : undefined)
@@ -1028,6 +1029,8 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
   }
 
   if (message.author.kind === 'routine') return <RoutineMessage message={message} replies={replies} />
+
+  if (message.author.kind === 'voice') return <VoiceMessageRow message={message} />
 
   if (leve) {
     // What came back from handed work: the Tuca brings it in his own words; the card above says who did what.
@@ -4851,7 +4854,6 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
         </div>
         <div className="composer__bar">
           <VoiceButton controls={voiceControls} state={voice} />
-          <VoiceConversationButton />
           <AttachButton add={(files) => void addFiles(files)} />
           {tools}
           <span className={`composer__hint ${note ? 'composer__hint--warn' : ''}`}>
@@ -4862,6 +4864,7 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
               <Icon name="stop" size={12} /> {L('ui.conversation.stop')}
             </button>
           ) : null}
+          <VoiceConversationButton conversationId={conversationId} />
           <button className="btn btn--primary btn--sm btn--icon composer__send" disabled={uploading || (!text.trim() && images.length === 0)} onClick={() => submit()} title={L('ui.conversation.sendEnter')}>
             <Icon name={plain ? 'up' : 'send'} size={plain ? 16 : 14} />
           </button>

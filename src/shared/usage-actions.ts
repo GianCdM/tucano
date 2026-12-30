@@ -58,6 +58,8 @@ export const COUNTED: Record<Method, boolean> = {
   realtimeStatus: false,
   realtimeConfigure: true,
   realtimeStart: true,
+  realtimeRecordTurn: false, // the call's transcript, written by itself while talking
+  realtimeCallTool: false, // what Eco does by voice has its own messages and approvals
   editSummary: true,
   summarizeNow: true,
   editThreadSummary: true,

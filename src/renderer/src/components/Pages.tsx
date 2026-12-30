@@ -4503,7 +4503,7 @@ function VoiceConversationCard(): ReactNode {
         <div className="voice-prefs__row">
           {enabled && hasKey && (
             <button type="button" className="btn btn--primary btn--sm" onClick={() => setLiveOpen(true)}>
-              <Icon name="phone" size={14} /> {L('ui.voiceConversation.talkByVoice')}
+              <Icon name="waveform" size={14} /> {L('ui.voiceConversation.talkByVoice')}
             </button>
           )}
           <button
