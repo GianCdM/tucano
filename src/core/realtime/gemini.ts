@@ -52,6 +52,8 @@ export function geminiSchema(v: unknown): unknown {
 
 const LIST_TIMEOUT_MS = 8_000
 const MAX_PAGES = 5
+// Transcription, translation and speech-only models take bidiGenerateContent too, but never talk back.
+export const NOT_CONVERSATION = /transcri|translat|tts/i
 
 // The models this key may open a live call with: those that take bidiGenerateContent. The recommended one
 // first even when the key's list doesn't name it (it may be new to the list, or not open to this key yet: the
@@ -63,7 +65,10 @@ async function liveModels(apiKey: string, fetchImpl: FetchLike): Promise<string[
     const res = await fetchImpl(`${GEMINI_API_BASE}/v1beta/models?pageSize=1000${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`, { headers: { 'x-goog-api-key': apiKey }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
     if (!res.ok) throw new Error(`models ${res.status}`)
     const data = (await res.json()) as { models?: { name?: string; supportedGenerationMethods?: string[] }[]; nextPageToken?: string }
-    for (const m of data.models ?? []) if (m.name && m.supportedGenerationMethods?.includes('bidiGenerateContent')) ids.push(m.name.replace(/^models\//, ''))
+    for (const m of data.models ?? []) {
+      const id = m.name?.replace(/^models\//, '')
+      if (id && m.supportedGenerationMethods?.includes('bidiGenerateContent') && !NOT_CONVERSATION.test(id)) ids.push(id)
+    }
     if (!data.nextPageToken) break
     token = data.nextPageToken
   }
@@ -93,8 +98,10 @@ export const geminiProvider: RealtimeProvider = {
     const basic = basicRealtimeOptions('gemini')
     const [models, voices] = await Promise.allSettled([liveModels(apiKey, fetchImpl), liveVoices(apiKey, language, fetchImpl)])
     for (const r of [models, voices]) if (r.status === 'rejected') console.warn('[realtime] gemini options', r.reason instanceof Error ? r.reason.message : r.reason)
-    const first = this.defaultModel
-    const listed = models.status === 'fulfilled' && models.value.length ? [first, ...models.value.filter((m) => m !== first)] : undefined
+    // The basic ones (the recommended first) lead even when the key's list doesn't name them: gemini-live-1
+    // opens calls and isn't in it. One the key can't open is said so when the call starts.
+    const lead = basic.models.map((m) => m.id)
+    const listed = models.status === 'fulfilled' && models.value.length ? [...lead, ...models.value.filter((m) => !lead.includes(m))] : undefined
     const heard = voices.status === 'fulfilled' && voices.value.length ? voices.value : undefined
     return {
       models: listed ? listed.map((id) => ({ id })) : basic.models,

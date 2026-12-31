@@ -232,6 +232,17 @@ describe('realtime voice helpers', () => {
     expect(down.voices.map((v) => v.id)).toContain('Zephyr')
   })
 
+  it('lists only models that hold a conversation, with gemini-live-1 even when the key does not name it', async () => {
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      if (String(url).includes('/models'))
+        return new Response(JSON.stringify({ models: ['gemini-3.8-live', 'gemini-live-transcribe-1', 'gemini-3-live-translate', 'gemini-3-flash-tts-live'].map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ['bidiGenerateContent'] })) }))
+      return new Response(JSON.stringify({ voices: [] }))
+    })
+    const o = await geminiProvider.listOptions('k', 'pt-BR', fetchMock)
+    // Transcription, translation and speech-only models open a live socket too, but don't talk back.
+    expect(o.models.map((m) => m.id)).toEqual(['gemini-4-live', 'gemini-live-1', 'gemini-3.8-live'])
+  })
+
   it('mints Gemini ephemeral token with v1alpha and falls back to v1beta on 404', async () => {
     const calls: string[] = []
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
