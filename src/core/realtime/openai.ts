@@ -4,7 +4,7 @@
 // https://developers.openai.com/api/docs/guides/realtime-webrtc
 import { L } from '../../shared/lang'
 import { openaiErrorOf, openaiProblem } from '../../shared/openai-realtime'
-import { basicRealtimeOptions, OPENAI_DEFAULT_VOICE, REALTIME_PROVIDER_DEFAULTS, type RealtimeOptions, type RealtimeSessionGrant, type RealtimeToolDecl, type RealtimeTurn } from '../../shared/realtime'
+import { basicRealtimeOptions, checkedVoiceModels, OPENAI_DEFAULT_VOICE, REALTIME_PROVIDER_DEFAULTS, type RealtimeOptions, type RealtimeSessionGrant, type RealtimeToolDecl, type RealtimeTurn } from '../../shared/realtime'
 import type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'
 
 const OPENAI_API = 'https://api.openai.com/v1'
@@ -16,8 +16,6 @@ const TRANSCRIBE_MODEL = 'gpt-transcribe'
 // Of the context past the instructions, the share kept when it's cut to fit compressionTokens.
 const RETENTION_RATIO = 0.7
 
-// Realtime models that talk: the ids with "realtime" that aren't transcription, translation or speech-only.
-export const isOpenAiConversationModel = (id: string): boolean => /realtime/i.test(id) && !/transcri|whisper|translat|tts/i.test(id)
 
 // A JSON Schema as function parameters take it: the MCP's as they are, without the keys only a document has.
 export function openaiSchema(v: unknown): unknown {
@@ -61,11 +59,12 @@ export function openaiSession(input: MintSessionInput, model: string): Record<st
   }
 }
 
-async function conversationModels(apiKey: string, fetchImpl: FetchLike): Promise<string[]> {
+// Every model id this key may use: only to check the key and the settings' models against it.
+async function keyModels(apiKey: string, fetchImpl: FetchLike): Promise<string[]> {
   const res = await fetchImpl(`${OPENAI_API}/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
   if (!res.ok) throw Object.assign(new Error(`models ${res.status}`), { problem: openaiProblem(res.status, await openaiErrorOf(res), '') })
   const data = (await res.json()) as { data?: { id?: string }[] }
-  return (data.data ?? []).flatMap((m) => (m.id && isOpenAiConversationModel(m.id) ? [m.id] : [])).sort()
+  return (data.data ?? []).flatMap((m) => (m.id ? [m.id] : []))
 }
 
 export const openaiProvider: RealtimeProvider = {
@@ -75,14 +74,12 @@ export const openaiProvider: RealtimeProvider = {
   async listOptions(apiKey: string, _language: string, fetchImpl: FetchLike = fetch): Promise<RealtimeOptions> {
     const basic = basicRealtimeOptions('openai')
     try {
-      const ids = await conversationModels(apiKey, fetchImpl)
-      if (!ids.length) return basic
-      const first = this.defaultModel
-      return { ...basic, models: [first, ...ids.filter((m) => m !== first)].map((id) => ({ id })), listed: { models: true, voices: false } }
+      // The key's list only checks the settings' models: it has transcription, translation and old ones too.
+      return { ...basic, models: checkedVoiceModels('openai', await keyModels(apiKey, fetchImpl)), listed: { models: true, voices: false } }
     } catch (e) {
       const problem = (e as { problem?: { kind: string; message: string } }).problem
       console.warn('[realtime] openai options', e instanceof Error ? e.message : e)
-      // A key refused or no credit is said where the key is; offline or anything else, just the basic lists.
+      // A key refused or no credit is said where the key is; offline or anything else, the models unchecked.
       return problem && (problem.kind === 'key' || problem.kind === 'credit') ? { ...basic, error: problem.message } : basic
     }
   },

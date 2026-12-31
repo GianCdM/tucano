@@ -51,28 +51,16 @@ export function geminiSchema(v: unknown): unknown {
 }
 
 const LIST_TIMEOUT_MS = 8_000
-const MAX_PAGES = 5
-// Transcription, translation and speech-only models take bidiGenerateContent too, but never talk back.
-export const NOT_CONVERSATION = /transcri|translat|tts/i
 
-// The models this key may open a live call with: those that take bidiGenerateContent. The recommended one
-// first even when the key's list doesn't name it (it may be new to the list, or not open to this key yet: the
-// call then says so).
-async function liveModels(apiKey: string, fetchImpl: FetchLike): Promise<string[]> {
-  const ids: string[] = []
-  let token = ''
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const res = await fetchImpl(`${GEMINI_API_BASE}/v1beta/models?pageSize=1000${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`, { headers: { 'x-goog-api-key': apiKey }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
-    if (!res.ok) throw new Error(`models ${res.status}`)
-    const data = (await res.json()) as { models?: { name?: string; supportedGenerationMethods?: string[] }[]; nextPageToken?: string }
-    for (const m of data.models ?? []) {
-      const id = m.name?.replace(/^models\//, '')
-      if (id && m.supportedGenerationMethods?.includes('bidiGenerateContent') && !NOT_CONVERSATION.test(id)) ids.push(id)
-    }
-    if (!data.nextPageToken) break
-    token = data.nextPageToken
-  }
-  return ids
+// Whether Google takes this key: one model asked for, nothing listed from it. Its model list can't check the
+// settings' models: gemini-live-1 opens calls and isn't in it. true: refused; false: taken; undefined: unknown.
+async function keyRefused(apiKey: string, fetchImpl: FetchLike): Promise<boolean | undefined> {
+  const res = await fetchImpl(`${GEMINI_API_BASE}/v1beta/models?pageSize=1`, { headers: { 'x-goog-api-key': apiKey }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
+  if (res.ok) return false
+  const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; details?: { reason?: string }[] } }
+  // A bad key is a 400 that says so (reason API_KEY_INVALID); a key without the API, a 401 or a 403.
+  const bad = res.status === 401 || res.status === 403 || (res.status === 400 && (data.error?.details?.some((d) => d.reason === 'API_KEY_INVALID') || /api key/i.test(data.error?.message ?? '')))
+  return bad ? true : undefined
 }
 
 // The provider's ready-made voices for the call's language, with how each sounds and its gender when told.
@@ -96,18 +84,11 @@ export const geminiProvider: RealtimeProvider = {
 
   async listOptions(apiKey: string, language: string, fetchImpl: FetchLike = fetch): Promise<RealtimeOptions> {
     const basic = basicRealtimeOptions('gemini')
-    const [models, voices] = await Promise.allSettled([liveModels(apiKey, fetchImpl), liveVoices(apiKey, language, fetchImpl)])
-    for (const r of [models, voices]) if (r.status === 'rejected') console.warn('[realtime] gemini options', r.reason instanceof Error ? r.reason.message : r.reason)
-    // The basic ones (the recommended first) lead even when the key's list doesn't name them: gemini-live-1
-    // opens calls and isn't in it. One the key can't open is said so when the call starts.
-    const lead = basic.models.map((m) => m.id)
-    const listed = models.status === 'fulfilled' && models.value.length ? [...lead, ...models.value.filter((m) => !lead.includes(m))] : undefined
+    const [refused, voices] = await Promise.allSettled([keyRefused(apiKey, fetchImpl), liveVoices(apiKey, language, fetchImpl)])
+    for (const r of [refused, voices]) if (r.status === 'rejected') console.warn('[realtime] gemini options', r.reason instanceof Error ? r.reason.message : r.reason)
+    if (refused.status === 'fulfilled' && refused.value) return { ...basic, error: L('core.realtime.geminiKeyInvalid') }
     const heard = voices.status === 'fulfilled' && voices.value.length ? voices.value : undefined
-    return {
-      models: listed ? listed.map((id) => ({ id })) : basic.models,
-      voices: heard ?? basic.voices,
-      listed: { models: !!listed, voices: !!heard }
-    }
+    return { ...basic, voices: heard ?? basic.voices, listed: { models: false, voices: !!heard } }
   },
 
   async mintSession(input: MintSessionInput, fetchImpl: FetchLike = fetch): Promise<RealtimeSessionGrant> {

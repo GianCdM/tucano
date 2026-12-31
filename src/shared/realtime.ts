@@ -41,18 +41,25 @@ export const MIN_IDLE_TIMEOUT_SEC = 15
 export const MAX_IDLE_TIMEOUT_SEC = 600
 export const REALTIME_CONVERSATION_NAME = 'voice-conversation'
 
+// The models the settings offer, per provider: the ones that work for the call here, the recommended first.
+// Anything else is typed under "Other model…". The one place to update when a provider ships a new one.
+export const VOICE_MODELS: Record<RealtimeProviderId, readonly [string, ...string[]]> = {
+  gemini: ['gemini-4-live', 'gemini-live-1'],
+  // The cheapest of the current generation first; compact, as every turn is billed on the context.
+  openai: ['gpt-realtime-2.1-mini', 'gpt-realtime-2.1']
+}
+
 export const REALTIME_PROVIDER_DEFAULTS: Record<
   RealtimeProviderId,
   { defaultModel: string; defaultPreset: VoiceContextPreset; supported: boolean }
 > = {
   gemini: {
-    defaultModel: 'gemini-4-live',
+    defaultModel: VOICE_MODELS.gemini[0],
     defaultPreset: 'compact',
     supported: true
   },
-  // The cheapest of the current generation; compact like Gemini, as every turn is billed on the context.
   openai: {
-    defaultModel: 'gpt-realtime-2.1-mini',
+    defaultModel: VOICE_MODELS.openai[0],
     defaultPreset: 'compact',
     supported: true
   }
@@ -71,11 +78,12 @@ export function chosenModel(provider: RealtimeProviderId, model: string | undefi
   return m && m !== REALTIME_PROVIDER_DEFAULTS[provider].defaultModel && !PAST_DEFAULT_MODELS[provider].includes(m) ? m : undefined
 }
 
-// What the settings offer to pick for a provider: its live models (the recommended one first) and its voices.
-// `listed`: whether each list came from the provider with the person's key, or is the basic one below.
+// What the settings offer to pick for a provider: the models above and its voices.
+// `listed.models`: whether the key's own model list was read to check them; `listed.voices`: whether the voices
+// came from the provider with the person's key, or are the basic ones below.
 export interface VoiceModelOption {
   id: string
-  label?: string
+  unavailable?: boolean // the key's model list was read and doesn't have it
 }
 export interface VoiceOption {
   id: string
@@ -95,32 +103,29 @@ export interface RealtimeOptions {
 export const VOICE_STYLES = ['bright', 'upbeat', 'informative', 'firm', 'excitable', 'youthful', 'breezy', 'easygoing', 'breathy', 'clear', 'smooth', 'gravelly', 'soft', 'even', 'mature', 'forward', 'friendly', 'casual', 'gentle', 'lively', 'knowledgeable', 'warm'] as const
 export type VoiceStyle = (typeof VOICE_STYLES)[number]
 const featured = (pairs: [string, VoiceStyle][]): VoiceOption[] => pairs.map(([id, style]) => ({ id, name: id, style }))
-export const BASIC_REALTIME_OPTIONS: Record<RealtimeProviderId, { models: string[]; voices: VoiceOption[] }> = {
-  gemini: {
-    models: ['gemini-4-live', 'gemini-live-1'],
-    voices: featured([
+export const BASIC_VOICES: Record<RealtimeProviderId, VoiceOption[]> = {
+  gemini: featured([
       ['Zephyr', 'bright'], ['Puck', 'upbeat'], ['Charon', 'informative'], ['Kore', 'firm'], ['Fenrir', 'excitable'],
       ['Leda', 'youthful'], ['Orus', 'firm'], ['Aoede', 'breezy'], ['Callirrhoe', 'easygoing'], ['Autonoe', 'bright'],
       ['Enceladus', 'breathy'], ['Iapetus', 'clear'], ['Umbriel', 'easygoing'], ['Algieba', 'smooth'], ['Despina', 'smooth'],
       ['Erinome', 'clear'], ['Algenib', 'gravelly'], ['Rasalgethi', 'informative'], ['Laomedeia', 'upbeat'], ['Achernar', 'soft'],
       ['Alnilam', 'firm'], ['Schedar', 'even'], ['Gacrux', 'mature'], ['Pulcherrima', 'forward'], ['Achird', 'friendly'],
       ['Zubenelgenubi', 'casual'], ['Vindemiatrix', 'gentle'], ['Sadachbia', 'lively'], ['Sadaltager', 'knowledgeable'], ['Sulafat', 'warm']
-    ])
-  },
+    ]),
   // OpenAI has no voice list to ask: its documentation's, marin and cedar (the ones it recommends) first.
-  openai: {
-    models: ['gpt-realtime-2.1-mini', 'gpt-realtime-2.1', 'gpt-realtime-1.5'],
-    voices: ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'].map((id) => ({ id, name: id }))
-  }
+  openai: ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'].map((id) => ({ id, name: id }))
 }
 // The voice an OpenAI call speaks with when none is picked (the API's own default is alloy).
 export const OPENAI_DEFAULT_VOICE = 'marin'
 
-// The basic lists as options: the recommended model first.
+// The options before (or without) asking the provider: the models unchecked, the basic voices.
 export function basicRealtimeOptions(provider: RealtimeProviderId): RealtimeOptions {
-  const basic = BASIC_REALTIME_OPTIONS[provider]
-  const first = REALTIME_PROVIDER_DEFAULTS[provider].defaultModel
-  return { models: [first, ...basic.models.filter((m) => m !== first)].map((id) => ({ id })), voices: basic.voices, listed: { models: false, voices: false } }
+  return { models: VOICE_MODELS[provider].map((id) => ({ id })), voices: BASIC_VOICES[provider], listed: { models: false, voices: false } }
+}
+
+// The models checked against the ids the key lists: the same models, each one it lacks marked.
+export function checkedVoiceModels(provider: RealtimeProviderId, keyLists: readonly string[]): VoiceModelOption[] {
+  return VOICE_MODELS[provider].map((id) => (keyLists.includes(id) ? { id } : { id, unavailable: true }))
 }
 
 export const VOICE_CONTEXT_PRESET_DEFAULTS: Record<VoiceContextPreset, Omit<ResolvedVoiceContext, 'preset'>> = {

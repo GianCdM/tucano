@@ -210,38 +210,39 @@ describe('realtime voice helpers', () => {
     expect(none.systemPrompt).not.toContain('Not working on anything now')
   })
 
-  it("lists the key's live models and the language's voices, and the basic lists when it can't", async () => {
+  it("offers the short model list whatever the key lists, checks the key, and reads the language's voices", async () => {
+    setLang('pt')
     const asked: string[] = []
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const s = String(url)
       asked.push(s)
       expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('k')
-      if (s.includes('/models') && !s.includes('pageToken')) return new Response(JSON.stringify({ models: [{ name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-live-1', supportedGenerationMethods: ['bidiGenerateContent'] }], nextPageToken: 'p2' }))
-      if (s.includes('/models')) return new Response(JSON.stringify({ models: [{ name: 'models/gemini-3.8-live', supportedGenerationMethods: ['generateContent', 'bidiGenerateContent'] }] }))
+      // The key's list has a transcription model and lacks gemini-live-1, which opens calls: it builds nothing.
+      if (s.includes('/models')) return new Response(JSON.stringify({ models: [{ name: 'models/gemini-live-transcribe-1', supportedGenerationMethods: ['bidiGenerateContent'] }], nextPageToken: 'p2' }))
       return new Response(JSON.stringify({ voices: [{ id: 'v1', displayName: 'Ana', description: 'Calm narrator', gender: 'female' }, { id: 'v2' }] }))
     })
     const o = await geminiProvider.listOptions('k', 'pt-BR', fetchMock)
-    // Only those that open a live call, every page, with the recommended one first even if the key's list lacks it.
-    expect(o.models.map((m) => m.id)).toEqual(['gemini-4-live', 'gemini-live-1', 'gemini-3.8-live'])
+    expect(o.models).toEqual([{ id: 'gemini-4-live' }, { id: 'gemini-live-1' }])
     expect(o.voices).toEqual([{ id: 'v1', name: 'Ana', style: 'Calm narrator', gender: 'female' }, { id: 'v2', name: 'v2' }])
-    expect(o.listed).toEqual({ models: true, voices: true })
+    expect(o.listed).toEqual({ models: false, voices: true })
+    expect(o.error).toBeUndefined()
+    expect(asked.filter((u) => u.includes('/models'))).toEqual(['https://generativelanguage.googleapis.com/v1beta/models?pageSize=1'])
     expect(asked.find((u) => u.includes('/voices'))).toContain('type=prebuilt&languageCode=pt-BR')
 
-    const down = await geminiProvider.listOptions('k', 'pt-BR', vi.fn(async () => new Response('{}', { status: 403 })))
-    expect(down.listed).toEqual({ models: false, voices: false })
-    expect(down.models[0]?.id).toBe('gemini-4-live')
-    expect(down.voices.map((v) => v.id)).toContain('Zephyr')
-  })
+    // A key Google refuses is said where the key is; the short list stays.
+    const refused = await geminiProvider.listOptions('bad', 'pt-BR', vi.fn(async () => new Response(JSON.stringify({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } }), { status: 400 })))
+    expect(refused.error).toContain('recusou a chave de API do Gemini')
+    expect(refused.models.map((m) => m.id)).toEqual(['gemini-4-live', 'gemini-live-1'])
 
-  it('lists only models that hold a conversation, with gemini-live-1 even when the key does not name it', async () => {
-    const fetchMock = vi.fn(async (url: string | URL) => {
-      if (String(url).includes('/models'))
-        return new Response(JSON.stringify({ models: ['gemini-3.8-live', 'gemini-live-transcribe-1', 'gemini-3-live-translate', 'gemini-3-flash-tts-live'].map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ['bidiGenerateContent'] })) }))
-      return new Response(JSON.stringify({ voices: [] }))
-    })
-    const o = await geminiProvider.listOptions('k', 'pt-BR', fetchMock)
-    // Transcription, translation and speech-only models open a live socket too, but don't talk back.
-    expect(o.models.map((m) => m.id)).toEqual(['gemini-4-live', 'gemini-live-1', 'gemini-3.8-live'])
+    // Down or offline: no error to act on, the short list and the basic voices.
+    for (const down of [vi.fn(async () => new Response('{}', { status: 503 })), vi.fn(async () => Promise.reject(new Error('getaddrinfo ENOTFOUND')))]) {
+      const d = await geminiProvider.listOptions('k', 'pt-BR', down)
+      expect(d.error).toBeUndefined()
+      expect(d.listed).toEqual({ models: false, voices: false })
+      expect(d.models.map((m) => m.id)).toEqual(['gemini-4-live', 'gemini-live-1'])
+      expect(d.voices.map((v) => v.id)).toContain('Zephyr')
+    }
+    setLang('en')
   })
 
   it('mints Gemini ephemeral token with v1alpha and falls back to v1beta on 404', async () => {

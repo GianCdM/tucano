@@ -2,7 +2,6 @@
 // session, so the window opens the call over WebRTC without the key. Its errors are said so the person can act.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openaiProvider } from '../src/core/realtime'
-import { isOpenAiConversationModel } from '../src/core/realtime/openai'
 import { setLang } from '../src/shared/lang'
 import { openaiProblem } from '../src/shared/openai-realtime'
 import type { RealtimeConfigView, RealtimeOptions, RealtimeSessionGrant } from '../src/shared/realtime'
@@ -80,18 +79,17 @@ describe('OpenAI Realtime in the core', () => {
     expect(openaiProblem(undefined, { type: 'invalid_request_error', code: 'conversation_already_has_active_response', message: 'busy' }, 'm').kind).toBe('other')
   })
 
-  it("lists the key's conversation models (no transcription or translation), the default first, and the voices", async () => {
-    const models = ['gpt-6', 'gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-realtime-transcribe', 'gpt-live-transcribe', 'gpt-realtime-whisper', 'gpt-realtime-translate', 'gpt-4o-mini-tts', 'gpt-realtime-1.5', 'gpt-live-1.2']
+  it("offers the short model list and only marks the ones the key's list lacks", async () => {
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       expect(String(url)).toBe('https://api.openai.com/v1/models')
       expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer k')
-      return json(200, { data: models.map((id) => ({ id, object: 'model' })) })
+      return json(200, { data: ['gpt-6', 'gpt-realtime-2.1-mini', 'gpt-realtime-transcribe', 'gpt-realtime-1.5', 'gpt-live-1.2'].map((id) => ({ id, object: 'model' })) })
     })
     const o = await openaiProvider.listOptions('k', 'pt-BR', fetchMock)
-    expect(o.models.map((m) => m.id)).toEqual(['gpt-realtime-2.1-mini', 'gpt-realtime-1.5', 'gpt-realtime-2.1'])
+    // What else the key has (transcription, older, GPT-Live) adds nothing to the list.
+    expect(o.models).toEqual([{ id: 'gpt-realtime-2.1-mini' }, { id: 'gpt-realtime-2.1', unavailable: true }])
     expect(o.listed).toEqual({ models: true, voices: false })
     expect(o.voices.slice(0, 2).map((v) => v.id)).toEqual(['marin', 'cedar'])
-    expect(isOpenAiConversationModel('gpt-live-1.2')).toBe(false) // a different API (/v1/live/sessions)
   })
 
   it('says a refused key where the key is, and falls back to the basic lists offline', async () => {
@@ -104,7 +102,8 @@ describe('OpenAI Realtime in the core', () => {
       throw new Error('getaddrinfo ENOTFOUND')
     }))
     expect(offline.error).toBeUndefined()
-    expect(offline.models[0]?.id).toBe('gpt-realtime-2.1-mini')
+    expect(offline.models).toEqual([{ id: 'gpt-realtime-2.1-mini' }, { id: 'gpt-realtime-2.1' }])
+    expect(offline.listed.models).toBe(false)
   })
 })
 
