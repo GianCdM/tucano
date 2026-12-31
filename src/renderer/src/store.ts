@@ -1735,8 +1735,14 @@ export const seeThread = (rootId: string): void =>
   })
 // Where a message list's scroll was, and the last message it had seen at the end: both live
 // for the app's open session only, so a return lands where it was and counts what came after.
-export const rememberScroll = (key: string, top: number): void =>
-  set((s) => (s.scrolls[key] === top ? s : { ...s, scrolls: { ...s.scrolls, [key]: top } }))
+export const rememberScroll = (key: string, top: number | undefined): void =>
+  set((s) => {
+    if (s.scrolls[key] === top) return s
+    const scrolls = { ...s.scrolls }
+    if (top === undefined) delete scrolls[key]
+    else scrolls[key] = top
+    return { ...s, scrolls }
+  })
 export const markSeen = (key: string, at: number): void =>
   set((s) => (s.seenUntil[key] === at ? s : { ...s, seenUntil: { ...s.seenUntil, [key]: at } }))
 // `artifact`: an image an agent sent, which can be saved from there.
