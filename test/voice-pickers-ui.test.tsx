@@ -23,9 +23,16 @@ Object.assign(globalThis, {
   }
 })
 let settingsState: State
+const realtimeConfigureMock = vi.fn(async (_patch?: unknown) => {})
+const realtimeOptionsMock = vi.fn(async (_provider?: unknown) => basicRealtimeOptions('openai'))
 vi.mock('../src/renderer/src/store', async (original) => {
   const real = await original<typeof import('../src/renderer/src/store')>()
-  return { ...real, useStore: <T,>(select: (state: State) => T): T => select(settingsState) }
+  return {
+    ...real,
+    useStore: <T,>(select: (state: State) => T): T => select(settingsState),
+    realtimeConfigure: (patch: Parameters<typeof real.realtimeConfigure>[0]) => realtimeConfigureMock(patch),
+    realtimeOptions: (provider: Parameters<typeof real.realtimeOptions>[0]) => realtimeOptionsMock(provider)
+  }
 })
 vi.mock('open-bot-avatar/dom', () => ({ mountAvatar: () => new Proxy({}, { get: () => () => {} }) }))
 
@@ -73,7 +80,7 @@ afterEach(async () => {
 })
 
 describe('the voice call settings lists', () => {
-  it('shows provider, model and key in order, with a test-only call label', () => {
+  it('matches the classifier layout: provider and model in a grid, collapsed saved key, and Select call options', () => {
     const state = getState()
     settingsState = { ...state, settings: {
       ...state.settings,
@@ -81,23 +88,65 @@ describe('the voice call settings lists', () => {
       realtimeKeys: { openai: true, gemini: false }
     } }
     const markup = renderToStaticMarkup(<VoiceConversationCard />)
-    const fields = ['aria-label="Provedor"', 'aria-label="Modelo"', 'aria-label="Chave do OpenAI"']
-    expect(fields.every((field) => markup.includes(field))).toBe(true)
-    expect(fields.map((field) => markup.indexOf(field))).toEqual(fields.map((field) => markup.indexOf(field)).sort((a, b) => a - b))
-    expect(markup).toContain('OpenAI · gpt-realtime-2.1')
+    const order = ['aria-label="Provedor"', 'aria-label="Modelo"', 'OpenAI · gpt-realtime-2.1', 'Chave salva']
+    expect(order.every((part) => markup.includes(part))).toBe(true)
+    expect(order.map((part) => markup.indexOf(part))).toEqual(order.map((part) => markup.indexOf(part)).sort((a, b) => a - b))
+    expect(markup).toContain('tag tag--ok')
+    expect(markup).toContain('Trocar')
+    expect(markup).toContain('Remover chave')
+    expect(markup).not.toContain('type="password"')
     expect(markup).toContain('Testar conversa por voz')
+    expect(markup).toContain('Opções da chamada')
+    expect(markup).not.toContain('<select')
+  })
+
+  it('keeps the key field collapsed until Save key or Change is clicked, like Classifiers', async () => {
+    const state = getState()
+    settingsState = { ...state, settings: {
+      ...state.settings,
+      realtime: { enabled: true, provider: 'openai', providers: { openai: { model: 'gpt-realtime-2.1' } } },
+      realtimeKeys: { openai: false, gemini: false }
+    } }
+    const button = (label: string): HTMLElement | undefined =>
+      [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) as HTMLElement | undefined
+
+    await act(async () => root.render(<VoiceConversationCard />))
+    expect(document.querySelector('input[type="password"]')).toBeNull()
+    expect(button('Salvar chave')).toBeDefined()
+
+    await act(async () => button('Salvar chave')!.click())
+    expect(document.querySelector('input[type="password"][placeholder="Cole a chave aqui"]')).not.toBeNull()
+    expect(button('Salvar')).toBeDefined()
+    expect(button('Cancelar')).toBeDefined()
+
+    await act(async () => button('Cancelar')!.click())
+    expect(document.querySelector('input[type="password"]')).toBeNull()
+
+    settingsState = { ...settingsState, settings: { ...settingsState.settings, realtimeKeys: { openai: true, gemini: false } } }
+    await act(async () => root.render(<VoiceConversationCard />))
+    expect(document.querySelector('.tag--ok')?.textContent?.trim()).toBe('Chave salva')
+    expect(document.querySelector('input[type="password"]')).toBeNull()
+
+    await act(async () => button('Trocar')!.click())
+    expect(document.querySelector('input[type="password"]')).not.toBeNull()
+
+    await act(async () => button('Cancelar')!.click())
+    expect(document.querySelector('input[type="password"]')).toBeNull()
+
+    await act(async () => button('Remover chave')!.click())
+    expect(realtimeConfigureMock).toHaveBeenCalledWith({ provider: 'openai', clearKey: true })
   })
 
   it('offers the curated models with the default first and "Outro modelo…" last, reusing the agents pattern', async () => {
     await show({})
-    expect(triggerText('Modelo')).toBe('Google · gemini-4-live')
-    expect(await optionsOf('Modelo')).toEqual(['Google · gemini-4-live', 'Google · gemini-live-1', 'Outro modelo…'])
+    expect(triggerText('Modelo')).toBe('gemini-4-live')
+    expect(await optionsOf('Modelo')).toEqual(['gemini-4-live', 'gemini-live-1', 'Outro modelo…'])
     expect(document.querySelector('input[aria-label="Outro modelo…"]')).toBeNull()
 
-    await pick('Modelo', 'Google · gemini-live-1')
+    await pick('Modelo', 'gemini-live-1')
     expect(apply).toHaveBeenCalledWith({ provider: 'gemini', providerSettings: { model: 'gemini-live-1' } })
 
-    await pick('Modelo', 'Google · gemini-4-live')
+    await pick('Modelo', 'gemini-4-live')
     expect(apply).toHaveBeenLastCalledWith({ provider: 'gemini', providerSettings: { model: '' } })
 
     await pick('Modelo', 'Outro modelo…')
@@ -107,7 +156,7 @@ describe('the voice call settings lists', () => {
 
     // Switching providers while typing does not carry "Outro modelo…" over to the other provider.
     await show({}, basicRealtimeOptions('openai'), 'openai')
-    expect(triggerText('Modelo')).toBe('OpenAI · gpt-realtime-2.1-mini')
+    expect(triggerText('Modelo')).toBe('gpt-realtime-2.1-mini')
     expect(document.querySelector('input[aria-label="Outro modelo…"]')).toBeNull()
   })
 
@@ -120,7 +169,7 @@ describe('the voice call settings lists', () => {
     expect(apply).not.toHaveBeenCalled()
 
     await show({ model: 'gemini-2.5-flash-native-audio-preview-12-2025' })
-    expect(triggerText('Modelo')).toBe('Google · gemini-4-live')
+    expect(triggerText('Modelo')).toBe('gemini-4-live')
     expect(document.querySelector('input[aria-label="Outro modelo…"]')).toBeNull()
   })
 
@@ -141,7 +190,7 @@ describe('the voice call settings lists', () => {
     const text = document.getElementById('root')!.textContent ?? ''
     expect(text).toContain('Os modelos que funcionam na conversa por voz')
     expect(await optionsOf('Voz')).toContain('Zephyr · Brilhante')
-    expect(await optionsOf('Modelo')).toEqual(['Google · gemini-4-live', 'Google · gemini-live-1', 'Outro modelo…'])
+    expect(await optionsOf('Modelo')).toEqual(['gemini-4-live', 'gemini-live-1', 'Outro modelo…'])
 
     const checked: RealtimeOptions = {
       ...basicRealtimeOptions('openai'),
@@ -149,7 +198,7 @@ describe('the voice call settings lists', () => {
       listed: { models: true, voices: false }
     }
     await show({ model: 'gpt-realtime-2.1' }, checked, 'openai')
-    expect(await optionsOf('Modelo')).toEqual(['OpenAI · gpt-realtime-2.1-mini', 'OpenAI · gpt-realtime-2.1 · fora desta chave', 'Outro modelo…'])
+    expect(await optionsOf('Modelo')).toEqual(['gpt-realtime-2.1-mini', 'gpt-realtime-2.1 · fora desta chave', 'Outro modelo…'])
     expect(document.getElementById('root')!.textContent).toContain('Esta chave não tem o gpt-realtime-2.1')
 
     setLang('en')
@@ -158,13 +207,13 @@ describe('the voice call settings lists', () => {
 
   it("offers OpenAI's curated models and documented voices, saved as OpenAI's", async () => {
     await show({}, basicRealtimeOptions('openai'), 'openai')
-    expect(await optionsOf('Modelo')).toEqual(['OpenAI · gpt-realtime-2.1-mini', 'OpenAI · gpt-realtime-2.1', 'Outro modelo…'])
+    expect(await optionsOf('Modelo')).toEqual(['gpt-realtime-2.1-mini', 'gpt-realtime-2.1', 'Outro modelo…'])
     expect((await optionsOf('Voz')).slice(0, 3)).toEqual(['Padrão (marin)', 'marin', 'cedar'])
     expect((await optionsOf('Voz')).at(-1)).toBe('Outra voz…')
     expect(document.getElementById('root')!.textContent).toContain('documentação dela')
     await pick('Voz', 'cedar')
     expect(apply).toHaveBeenCalledWith({ provider: 'openai', providerSettings: { voice: 'cedar' } })
-    await pick('Modelo', 'OpenAI · gpt-realtime-2.1')
+    await pick('Modelo', 'gpt-realtime-2.1')
     expect(apply).toHaveBeenLastCalledWith({ provider: 'openai', providerSettings: { model: 'gpt-realtime-2.1' } })
   })
 })

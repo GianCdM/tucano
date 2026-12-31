@@ -11149,6 +11149,7 @@
   "ui.usageSetting.goesTheKind": "The theme, the names of the AI models and the kind of computer (chip, memory and screen)",
   "ui.usageSetting.goesTheWork": "How many tasks the agents do and the errors that show up",
   "ui.voiceConversation.testVoiceCall": "Test voice call",
+  "ui.voiceConversation.callOptionsTitle": "Call options",
   "ui.voiceConversation.questionForSomeoneElse": "[Tuca asked someone else] Say only that Tuca is waiting for a reply in chat.",
   "ui.voiceConversation.relayQuestion": "[Question from Tuca] {question} Ask it aloud. If the person answers, call relay_to_tuca with answer=true.",
   "ui.voiceConversation.readAloud": "[Spoken reply from Tuca] Read the text value aloud verbatim without introducing, summarizing, or adding anything. {line}",

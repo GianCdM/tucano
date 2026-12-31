@@ -23909,10 +23909,20 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
 }
 
 /* Live voice conversation modal, reactive orb & streaming transcript */
-.voice-conv-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.voice-conv-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.voice-conv-grid > .field {
+  margin-bottom: 0;
+  min-width: 0;
+}
+.voice-conv-advanced .voice-advanced__body {
+  margin-top: 10px;
+}
+@media (max-width: 520px) {
+  .voice-conv-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .voice-conv-btn {
