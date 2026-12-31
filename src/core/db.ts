@@ -1030,6 +1030,7 @@ const COLUMNS: [string, string, string][] = [
   ['messages', 'send_mode', 'TEXT'],
   // Messages spoken during a live voice call (grouped in a collapsible block in the UI).
   ['messages', 'voice_session_id', 'TEXT'],
+  ['messages', 'voice_relay_from', 'TEXT'],
   // An agent's reserves after the first (Agent.moreReserves), as JSON: [{"modelId", "accountId"?}].
   ['agents', 'more_reserves', 'TEXT'],
   // An agent whose replies go one at a time (Agent.oneAtATime): 1; unset, as many as the app runs.
@@ -2220,6 +2221,7 @@ export class Db {
       ...(r['edited_at'] ? { editedAt: Number(r['edited_at']) } : {}),
       ...(r['thread_archived_at'] ? { threadArchivedAt: Number(r['thread_archived_at']) } : {}),
       ...(r['voice_session_id'] ? { voiceSessionId: str(r['voice_session_id']) } : {}),
+      ...(r['voice_relay_from'] ? { voiceRelayFrom: str(r['voice_relay_from']) } : {}),
       ...(Number(r['versions'] ?? 1) > 1 ? { version: { n: Number(r['version']), of: Number(r['versions']) } } : {})
     }
   }
@@ -2645,7 +2647,7 @@ export class Db {
     if (this.messageDeleted(m)) return
     this.db
       .prepare(
-        `INSERT INTO messages (id, conversation_id, author_kind, author_id, text, at, run, routine, thread_id, via, stop_job, send_mode, voice_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO messages (id, conversation_id, author_kind, author_id, text, at, run, routine, thread_id, via, stop_job, send_mode, voice_session_id, voice_relay_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET text = excluded.text, run = excluded.run, stop_job = excluded.stop_job, send_mode = excluded.send_mode`
       )
       .run(
@@ -2661,7 +2663,8 @@ export class Db {
         m.via ?? null,
         m.stop?.job ?? null,
         m.sendMode ?? null,
-        m.voiceSessionId ?? null
+        m.voiceSessionId ?? null,
+        m.voiceRelayFrom ?? null
       )
   }
 

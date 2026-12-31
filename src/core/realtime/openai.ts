@@ -38,6 +38,8 @@ export function withEarlierTurns(systemPrompt: string, turns: RealtimeTurn[]): s
 }
 
 export function openaiSession(input: MintSessionInput, model: string): Record<string, unknown> {
+  // Names that are valid in Tucano can contain punctuation the transcription API rejects.
+  const keywords = [...new Set((input.vocabulary ?? []).map((word) => word.replace(/[<>\s]+/g, ' ').trim()).filter(Boolean))]
   const tools = input.tools.map((t: RealtimeToolDecl) => ({ type: 'function', name: t.name, description: t.description, parameters: openaiSchema(t.parameters) }))
   return {
     type: 'realtime',
@@ -48,7 +50,7 @@ export function openaiSession(input: MintSessionInput, model: string): Record<st
         transcription: {
           model: TRANSCRIBE_MODEL,
           ...(input.language ? { languages: [input.language] } : {}),
-          ...(input.vocabulary?.length ? { keywords: input.vocabulary } : {})
+          ...(keywords.length ? { keywords } : {})
         },
         // Give a speaker time to finish when a pause sounds like the end of a complete sentence.
         turn_detection: { type: 'semantic_vad', eagerness: 'low', create_response: true, interrupt_response: true },

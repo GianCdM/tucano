@@ -1,0 +1,111 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { Snapshot } from '../src/shared/rpc'
+import type { RealtimeConfigView, RealtimeSessionGrant, RealtimeToolResult } from '../src/shared/realtime'
+import { bootCore } from './helpers/core'
+
+const usage = { inputTokens: 50, cacheReadTokens: 0, outputTokens: 20 }
+const fixture = vi.hoisted(() => ({ delegateTo: '', sawSource: false, ordinaryTool: undefined as CallToolResult | undefined }))
+
+vi.mock('../src/core/engines/fake', async (original) => {
+  const actual = await original<typeof import('../src/core/engines/fake')>()
+  return {
+    ...actual,
+    fakeEngine: (...args: Parameters<typeof actual.fakeEngine>) => {
+      const engine = actual.fakeEngine(...args)
+      return { ...engine, async *run(turn: Parameters<typeof engine.run>[0]) {
+        if (turn.mcpUrl && turn.system.includes('voice_reply')) {
+          if (/Back from what you asked of your team|Voltou do que você pediu ao seu time/.test(turn.prompt)) {
+            const result = await actual.callTool(turn.mcpUrl, 'voice_reply', { text: 'Orion verificou o horário. Foi às 7h42.' }) as CallToolResult
+            if (result.isError) throw new Error(JSON.stringify(result))
+            yield { type: 'done' as const, text: 'A resposta escrita contém todos os detalhes.', usage }
+          } else {
+            fixture.sawSource = turn.prompt.includes('The last known timestamp was 7h42.')
+            const result = await actual.callTool(turn.mcpUrl, 'delegate', {
+              to: fixture.delegateTo, request: 'Verify the timestamp for Orion.'
+            }) as CallToolResult
+            if (result.isError) throw new Error(JSON.stringify(result))
+            yield { type: 'done' as const, text: 'Vou conferir com o colega.', usage }
+          }
+        } else if (turn.mcpUrl && turn.prompt.includes('Test ordinary voice tool scope.')) {
+          fixture.ordinaryTool = await actual.callTool(turn.mcpUrl, 'voice_reply', { text: 'Forbidden here' }) as CallToolResult
+          yield { type: 'done' as const, text: 'Ordinary turn finished.', usage }
+        } else {
+          yield* engine.run(turn)
+        }
+      } }
+    }
+  }
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+it('relays only the current call’s literal words to the built-in Tuca and caps Eco’s tools', { timeout: 60_000 }, async () => {
+  const core = await bootCore({ server: true })
+  await vi.waitFor(() => expect(core.toMain.some((m) => m['type'] === 'ready')).toBe(true))
+  const client = core.connect()
+  const tuca = await client.call<{ agentId: string; conversationId: string }>('ensureTuca', {})
+  const fetchLocal = globalThis.fetch
+  vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
+    String(url).includes('generativelanguage.googleapis.com') ? new Response(JSON.stringify({ name: 'auth_tokens/test' }), { status: 200 }) : fetchLocal(url, init)
+  ))
+  const snapshot = await client.call<Snapshot>('snapshot')
+  const executor = snapshot.agents.find((a) => a.kind !== 'tuca' && !a.archived)!
+  fixture.delegateTo = executor.handle
+  const source = await client.call<string>('openDm', { agentId: executor.id })
+  await client.call('sendMessage', { conversationId: source, text: 'The last known timestamp was 7h42.' })
+  const config = await client.call<RealtimeConfigView>('realtimeConfigure', {
+    enabled: true, provider: 'gemini', apiKey: 'test', useTuca: true
+  })
+  expect(config.useTuca).toBe(true)
+  const grant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: source })
+  const { conversationId, sessionId } = grant
+  expect(sessionId).toBeTruthy()
+  expect(grant.tools.map((t) => t.name)).toEqual(['relay_to_tuca', 'agent_activity', 'end_conversation'])
+  expect(grant.systemPrompt).not.toContain('send_message')
+  const tool = (name: string, args = {}, call = sessionId) => client.call<RealtimeToolResult>('realtimeCallTool', { conversationId, name, args, sessionId: call })
+  const line = (text: string, role = 'user', call = sessionId) => client.call('realtimeRecordTurn', { conversationId, role, text, sessionId: call })
+
+  expect((await tool('read_conversation')).ok).toBe(false)
+  expect((await tool('send_message')).ok).toBe(false)
+  expect((await tool('relay_to_tuca')).ok).toBe(false)
+  const other = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: source })
+  await line('Private to a separate call.', 'user', other.sessionId)
+  await line('Can you look at the number 7h42?')
+  await line('Eco’s paraphrase.', 'assistant')
+  await line('Keep the name Orion.')
+  const sent = await tool('relay_to_tuca', { text: 'The model rewrote this.' })
+  expect(sent.ok).toBe(true)
+  expect(sent.dispatched?.[0]).toMatchObject({ conversationId: tuca.conversationId, agentId: tuca.agentId })
+  expect(client.events).toContainEqual(expect.objectContaining({
+    type: 'message',
+    message: expect.objectContaining({
+      id: sent.dispatched?.[0]?.messageId,
+      text: 'Can you look at the number 7h42?\n\nKeep the name Orion.'
+    })
+  }))
+  expect((await tool('relay_to_tuca')).ok).toBe(false)
+  const parallel = await tool('relay_to_tuca', {}, other.sessionId)
+  expect(parallel.ok).toBe(true)
+  const replies = () => client.events.flatMap((e) => e.type === 'message' && e.message.run?.job === sent.dispatched?.[0]?.messageId ? [e.message] : [])
+  await vi.waitFor(() => expect(replies().filter((m) => m.run?.voiceFinal).map((m) => ({ text: m.text, spoken: m.run?.spoken, error: m.run?.errorDetail }))).toEqual([{
+    text: 'A resposta escrita contém todos os detalhes.',
+    spoken: 'Orion verificou o horário. Foi às 7h42.',
+    error: undefined
+  }]), { timeout: 5000 }).catch(async (err) => {
+    const state = await client.call<Snapshot>('snapshot')
+    throw new Error(JSON.stringify({ source: fixture.sawSource, retries: replies().map((m) => [m.text, m.run?.status, m.run?.error, m.run?.errorDetail, m.run?.delegations?.length]), delegations: state.delegations?.map((d) => [d.state, d.asking, d.blocked, d.told]) }), { cause: err })
+  })
+  expect(replies().some((m) => m.run?.delegations?.length && m.threadId === sent.dispatched?.[0]?.messageId)).toBe(true)
+  await vi.waitFor(() => {
+    expect(client.events.some((e) => e.type === 'message' && e.message.run?.voiceFinal && e.message.threadId === parallel.dispatched?.[0]?.messageId)).toBe(true)
+  }, { timeout: 5000 })
+  expect(fixture.sawSource).toBe(true)
+  await client.call('sendMessage', { conversationId: tuca.conversationId, text: 'Test ordinary voice tool scope.' })
+  await vi.waitFor(() => expect(fixture.ordinaryTool?.isError).toBe(true))
+  await client.call('realtimeConfigure', { useTuca: false })
+  expect((await tool('read_conversation')).ok).toBe(false)
+  const direct = await client.call<RealtimeSessionGrant>('realtimeStart', {})
+  expect(direct.tools.map((t) => t.name)).toContain('send_message')
+  expect(direct.tools.map((t) => t.name)).not.toContain('relay_to_tuca')
+})

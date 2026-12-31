@@ -97,20 +97,22 @@ export function checkPending(
   let changed = false
   for (const p of pending) {
     const theirs = (messages[p.conversationId] ?? []).filter(
-      (m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && m.at >= p.dispatchedAt - 2000
+      (m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) &&
+        (p.relay ? m.run?.job === p.messageId : m.at >= p.dispatchedAt - 2000)
     )
     const ended = theirs.filter((m) => (m.run ? m.run.status !== 'working' : m.text.trim().length > 0))
     const job = theirs.find((m) => m.run?.job)?.run?.job
     const state = job ? work(job) : undefined
-    const over = ended.length > 0 && (job ? OVER.includes(state) : true)
+    // Work view can mark a delegation done before the Tuca has written its answer.
+    const terminal = p.relay
+      ? ended.findLast((m) => m.run?.voiceFinal)
+      : ended.length > 0 && (job ? OVER.includes(state) : true) ? ended.at(-1) : undefined
     const fresh = ended.filter((m) => !notified.has(m.id))
     const nameOf = (m: Message): string => (m.author.kind === 'agent' && agentName(m.author.id)) || p.agentName || p.targetName
-    if (over) {
-      // The last reply is the answer; the ones before it were on the way.
-      const reply = ended.at(-1)!
+    if (terminal) {
       for (const m of ended) notified.add(m.id)
       changed = true
-      notes.push(endNote(reply, nameOf(reply), p.targetName))
+      notes.push(endNote(terminal, nameOf(terminal), p.targetName, p.relay))
       continue
     }
     let next = p
@@ -118,8 +120,8 @@ export function checkPending(
       notified.add(m.id)
       changed = true
       const st = m.run?.status
-      if (st === 'waiting_approval' || st === 'waiting_input' || st === 'failed' || st === 'interrupted' || st === 'limit_reached') notes.push(endNote(m, nameOf(m), p.targetName))
-      else if (m.text.trim()) notes.push(`[Agent update] ${nameOf(m)} said on the way: ${trimForVoice(m.text, 260)}. The request is not finished yet: say only this much, and do not say it is done.`)
+      if (st === 'waiting_approval' || st === 'waiting_input' || st === 'failed' || st === 'interrupted' || st === 'limit_reached') notes.push(endNote(m, nameOf(m), p.targetName, p.relay))
+      else if (!p.relay && m.text.trim()) notes.push(`[Agent update] ${nameOf(m)} said on the way: ${trimForVoice(m.text, 260)}. The request is not finished yet: say only this much, and do not say it is done.`)
     }
     const due = waitingNote(next, theirs.length > 0, now)
     if (due) {
@@ -134,8 +136,12 @@ export function checkPending(
 
 // The questions themselves, with their options: they are on the card, not in the reply's text, so the call
 // relayed the text and said there was nothing to answer. The message id is what answer_question takes.
-export function askedNote(reply: Message, who: string): string {
+export function askedNote(reply: Message, who: string, relay?: true): string {
   const questions = questionsOf(reply.run)
+  if (relay && reply.run?.askedTo && reply.run.askedTo !== reply.run.by) return L('ui.voiceConversation.questionForSomeoneElse')
+  if (relay) return L('ui.voiceConversation.relayQuestion', {
+    question: questions.map((q) => [q.question, ...(q.options?.map((o) => o.label) ?? [])].join(' — ')).join(' / ') || trimForVoice(reply.text, 260)
+  })
   if (!questions.length) return `[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`
   const each = questions.map((q, i) => {
     const options = q.options?.length ? ` Options: ${q.options.map((o, n) => `${n}) ${o.label}${o.recommended ? ' (recommended)' : ''}`).join('; ')}.` : ' (free answer)'
@@ -144,11 +150,12 @@ export function askedNote(reply: Message, who: string): string {
   return `[Agent update] ${who} asked (message ${reply.id}): ${each.join(' ')} Relay this aloud so the user can answer; to answer, say back what you will send and use answer_question once they confirm.`
 }
 
-function endNote(reply: Message, who: string, where: string): string {
+function endNote(reply: Message, who: string, where: string, relay?: true): string {
   const status = reply.run?.status ?? 'done'
   if (status === 'waiting_approval') return `[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`
-  if (status === 'waiting_input') return askedNote(reply, who)
+  if (status === 'waiting_input') return askedNote(reply, who, relay)
   if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') return `[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`
+  if (relay && reply.run?.spoken) return L('ui.voiceConversation.readAloud', { line: JSON.stringify({ text: reply.run.spoken }) })
   return `[Agent update] ${who} finished in ${where}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`
 }
 
@@ -229,6 +236,12 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const transportRef = useRef<RealtimeTransport | null>(null)
   const activeConvIdRef = useRef<string | undefined>(conversationId)
   const sessionIdRef = useRef<string>(newVoiceSessionId())
+  const grantSessionRef = useRef<string | undefined>(undefined)
+  const savedUserTurnRef = useRef<Promise<boolean>>(Promise.resolve(true))
+  const persistTurn = useCallback((convId: string, role: 'user' | 'assistant', text: string): void => {
+    const saved = realtimeRecordTurn(convId, role, text, sessionIdRef.current).then((line) => !!line, () => false)
+    if (role === 'user') savedUserTurnRef.current = saved
+  }, [])
   const pendingRunsRef = useRef<PendingAgentRun[]>([])
   const notifiedMsgsRef = useRef<Set<string>>(new Set())
   const activityToldRef = useRef(new Map<string, { line: string; at: number }>())
@@ -261,6 +274,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         if (ev.state === 'closed') joinedRef.current = false
         if (cue && soundsRef.current) transportRef.current?.cue(cue)
         if (ev.state === 'closed') {
+          activeConvIdRef.current = undefined
           setLevels({ input: 0, output: 0 })
           endingByAssistantRef.current = false
           clearEndTimer()
@@ -283,7 +297,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         if (!clean) return
         setItems((prev) => mergeTranscript(prev, { role: ev.role, text: clean, final: ev.final }, () => nextIdRef.current++))
         if (ev.final && activeConvIdRef.current) {
-          void realtimeRecordTurn(activeConvIdRef.current, ev.role, clean, sessionIdRef.current).catch(() => {})
+          persistTurn(activeConvIdRef.current, ev.role, clean)
         }
         return
       }
@@ -302,29 +316,42 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
           transportRef.current?.sendToolResult(ev.callId, { error: 'No active conversation.' })
           return
         }
-        void realtimeCallTool(convId, ev.name, ev.args)
+        const transport = transportRef.current
+        const sessionId = grantSessionRef.current
+        const dispatch = async () => {
+          if (ev.name === 'relay_to_tuca' && !await savedUserTurnRef.current) {
+            throw new Error(L('ui.voiceConversation.noRelayTranscript'))
+          }
+          if (transport !== transportRef.current || activeConvIdRef.current !== convId) return undefined
+          return realtimeCallTool(convId, ev.name, ev.args, sessionId)
+        }
+        void dispatch()
           .then((res) => {
+            if (!res || transport !== transportRef.current) return
             if (res.dispatched?.length) {
               const at = Date.now()
               pendingRunsRef.current = [...pendingRunsRef.current, ...res.dispatched.map((d) => ({ ...d, dispatchedAt: at }))]
               setPendingRuns(pendingRunsRef.current)
             }
-            transportRef.current?.sendToolResult(ev.callId, res.ok ? res.output : { error: res.error })
+            transport?.sendToolResult(ev.callId, res.ok ? res.output : { error: res.error })
           })
           .catch((err) => {
-            transportRef.current?.sendToolResult(ev.callId, {
+            transport?.sendToolResult(ev.callId, {
               error: err instanceof Error ? err.message : String(err)
             })
           })
       }
     },
-    [clearEndTimer, finishByAssistant]
+    [clearEndTimer, finishByAssistant, persistTurn]
   )
 
   const startSession = useCallback(async () => {
     clearEndTimer()
     endingByAssistantRef.current = false
     sessionIdRef.current = newVoiceSessionId()
+    const requested = sessionIdRef.current
+    grantSessionRef.current = undefined
+    savedUserTurnRef.current = Promise.resolve(true)
     setSessionId(sessionIdRef.current)
     transportRef.current?.disconnect('restart')
     transportRef.current = null
@@ -342,6 +369,12 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     setState('connecting')
     try {
       const grant = await realtimeStart(conversationId)
+      if (requested !== sessionIdRef.current) return
+      grantSessionRef.current = grant.sessionId
+      if (grant.sessionId) {
+        sessionIdRef.current = grant.sessionId
+        setSessionId(grant.sessionId)
+      }
       baseIdleMsRef.current = grant.idleTimeoutSec * 1000
       // Requests an earlier call sent that are still open: waited on here too, so their end is told.
       pendingRunsRef.current = (grant.openRequests ?? []).map(({ at, ...run }) => ({ ...run, dispatchedAt: at }))
@@ -387,7 +420,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     // Told quietly, and only while Eco isn't speaking: a note sent then would cut it off.
     if (state !== 'listening') return
     const lineOf = (p: PendingAgentRun): string | undefined => {
-      const job = (messages[p.conversationId] ?? []).find((m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && m.at >= p.dispatchedAt - 2000 && m.run?.job)?.run?.job
+      const job = (messages[p.conversationId] ?? []).find((m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && (p.relay ? m.run?.job === p.messageId : m.at >= p.dispatchedAt - 2000) && m.run?.job)?.run?.job
       const w = job ? workOf(s, job) : undefined
       if (w?.state !== 'working') return undefined
       const who = (p.agentId && nameOf(p.agentId)) || p.agentName || p.targetName
@@ -432,10 +465,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const sendText = useCallback((text: string): void => {
     const clean = text.trim()
     if (!clean || !transportRef.current) return
-    transportRef.current.injectNote(clean)
+    if (activeConvIdRef.current) persistTurn(activeConvIdRef.current, 'user', clean)
+    transportRef.current.injectNote(clean, { userInput: true })
     setItems((prev) => [...prev, { id: nextIdRef.current++, role: 'user', text: clean, final: true }])
-    if (activeConvIdRef.current) void realtimeRecordTurn(activeConvIdRef.current, 'user', clean, sessionIdRef.current).catch(() => {})
-  }, [])
+  }, [persistTurn])
 
   return { state, reason, error, muted, typing, levels, items, pendingRuns, elapsedSec, sessionConvId, sessionId, startSession, hangUp, toggleMute, setTyping, sendText }
 }

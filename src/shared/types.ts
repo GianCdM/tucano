@@ -335,6 +335,8 @@ export interface BackgroundRef {
 }
 
 export interface Run {
+  spoken?: string // final words Tuca prepared for Eco to read
+  voiceFinal?: true // this relayed job reached its last reply
   cutReason?: 'loop' | 'errors' | 'stall' | 'sleeping'
   status: RunStatus
   steps: Step[]
@@ -755,6 +757,7 @@ export interface Message {
   version?: { n: number; of: number } // edited after an agent answered: the version shown (and read by the agents), of how many
   threadArchivedAt?: number // on the message that started a thread: set aside, one line in the conversation until something new is said in it
   voiceSessionId?: string // messages spoken during a live voice call (grouped in a collapsible block in the UI)
+  voiceRelayFrom?: string // source conversation of a request forwarded by Eco to Tuca
 }
 
 // When a message was said: a reply when it ended, anything else when it was written. `at` stays when it

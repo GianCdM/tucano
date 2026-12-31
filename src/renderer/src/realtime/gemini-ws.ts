@@ -9,6 +9,8 @@ import { scheduleCue, type CueKind } from './cue'
 const INPUT_RATE = 16_000
 const OUTPUT_RATE = 24_000
 const SPEECH_RMS_THRESHOLD = 0.015
+const RELAY_TRANSCRIPT_TIMEOUT_MS = 8_000
+const RELAY_TRANSCRIPT_SETTLE_MS = 750
 
 function floatToPcm16Base64(samples: Float32Array): { b64: string; rms: number } {
   const buf = new ArrayBuffer(samples.length * 2)
@@ -61,6 +63,7 @@ interface GeminiServerMessage {
   toolCall?: {
     functionCalls?: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>
   }
+  toolCallCancellation?: { ids?: string[] }
 }
 
 // Why a call didn't open, as the person can act on it. A model that doesn't exist or isn't open to this key is
@@ -93,6 +96,10 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private lastHeardAt = 0 // the last thing said either way: the silence counts from it
   private onEvent: ((e: RealtimeEvent) => void) | null = null
   private lastInputText = ''
+  private inputFinal = false
+  private waitingRelay: Array<Extract<RealtimeEvent, { type: 'tool_call' }>> = []
+  private relayTimer: ReturnType<typeof setTimeout> | undefined
+  private relaySettleTimer: ReturnType<typeof setTimeout> | undefined
   private lastOutputText = ''
 
   async connect(grant: RealtimeSessionGrant, onEvent: (e: RealtimeEvent) => void): Promise<void> {
@@ -258,18 +265,16 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
         this.onEvent?.({ type: 'state', state: 'listening' })
       }
 
-      if (content.inputTranscription?.text) {
+      if (content.inputTranscription) {
         this.resetIdleTimer()
         // Pieces carry their own spacing (one may end in a space, another cut a word in half): kept raw,
         // trimmed only where the line is shown and saved.
-        this.lastInputText += content.inputTranscription.text
-        this.onEvent?.({
-          type: 'transcript',
-          role: 'user',
-          text: this.lastInputText,
-          final: !!content.inputTranscription.finished
-        })
-        if (content.inputTranscription.finished) this.lastInputText = ''
+        this.lastInputText += content.inputTranscription.text ?? ''
+        if (content.inputTranscription.finished) this.finishInput()
+        else {
+          this.onEvent?.({ type: 'transcript', role: 'user', text: this.lastInputText, final: false })
+          this.waitForInputToSettle()
+        }
       }
 
       if (content.outputTranscription?.text) {
@@ -293,9 +298,10 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       }
 
       if (content.turnComplete) {
-        if (this.lastInputText.trim()) {
-          this.onEvent?.({ type: 'transcript', role: 'user', text: this.lastInputText, final: true })
-          this.lastInputText = ''
+        // Gemini's model turn and its input transcription are independent streams.
+        if (!this.waitingRelay.length) {
+          this.finishInput()
+          this.inputFinal = false
         }
         if (this.lastOutputText.trim()) {
           this.onEvent?.({ type: 'transcript', role: 'assistant', text: this.lastOutputText, final: true })
@@ -311,10 +317,52 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       this.resetIdleTimer()
       for (const fc of msg.toolCall.functionCalls) {
         if (fc.id && fc.name) {
-          this.onEvent?.({ type: 'tool_call', callId: fc.id, name: fc.name, args: fc.args ?? {} })
+          const call = { type: 'tool_call' as const, callId: fc.id, name: fc.name, args: fc.args ?? {} }
+          if (fc.name !== 'relay_to_tuca') this.onEvent?.(call)
+          else if (this.inputFinal && !this.lastInputText) {
+            this.inputFinal = false
+            this.onEvent?.(call)
+          } else {
+            this.inputFinal = false
+            this.waitingRelay.push(call)
+            this.relayTimer ??= setTimeout(() => this.releaseRelay(), RELAY_TRANSCRIPT_TIMEOUT_MS)
+            this.waitForInputToSettle()
+          }
         }
       }
     }
+    if (msg.toolCallCancellation?.ids?.length) {
+      this.waitingRelay = this.waitingRelay.filter((call) => !msg.toolCallCancellation?.ids?.includes(call.callId))
+      if (!this.waitingRelay.length) this.releaseRelay()
+    }
+  }
+
+  private finishInput(): void {
+    const text = this.lastInputText
+    this.lastInputText = ''
+    if (!text.trim()) return
+    this.inputFinal = true
+    this.onEvent?.({ type: 'transcript', role: 'user', text, final: true })
+    if (this.waitingRelay.length) this.releaseRelay()
+  }
+
+  // Some Live models do not send a finished flag. After a handoff request, allow delayed input
+  // fragments to settle before forwarding. Every new fragment restarts the window.
+  private waitForInputToSettle(): void {
+    if (!this.waitingRelay.length || !this.lastInputText.trim()) return
+    if (this.relaySettleTimer) clearTimeout(this.relaySettleTimer)
+    this.relaySettleTimer = setTimeout(() => this.finishInput(), RELAY_TRANSCRIPT_SETTLE_MS)
+  }
+
+  private releaseRelay(): void {
+    if (this.relayTimer) clearTimeout(this.relayTimer)
+    if (this.relaySettleTimer) clearTimeout(this.relaySettleTimer)
+    this.relayTimer = this.relaySettleTimer = undefined
+    for (const call of this.waitingRelay.splice(0)) {
+      if (this.inputFinal) this.onEvent?.(call)
+      else this.sendToolResult(call.callId, { error: L('ui.voiceConversation.noRelayTranscript') })
+    }
+    this.inputFinal = false
   }
 
   private enqueuePcm(b64: string): void {
@@ -422,8 +470,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
   // quiet: added to what Eco knows without a turn of its own (turnComplete false, as the history sent at the
   // start), so it says nothing; and it isn't anyone speaking, so the silence goes on counting.
-  injectNote(text: string, opts?: { quiet?: boolean }): void {
+  injectNote(text: string, opts?: { quiet?: boolean; userInput?: boolean }): void {
     if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    if (opts?.userInput) this.inputFinal = true
     if (!opts?.quiet) this.resetIdleTimer()
     this.ws.send(
       JSON.stringify({
@@ -465,6 +514,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   }
 
   disconnect(reason = 'user'): void {
+    this.waitingRelay = []
+    this.releaseRelay()
     if (this.closed) return
     this.cleanup()
     this.onEvent?.({ type: 'state', state: 'closed', reason })

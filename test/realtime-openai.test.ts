@@ -20,7 +20,7 @@ const input = {
   tools: [{ name: 'get_state', description: 'Who is who.', parameters: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object', properties: { x: { type: 'string' } }, additionalProperties: false } }],
   compressionTokens: 8192,
   language: 'pt',
-  vocabulary: ['Tucano', 'Orion', '@orion']
+  vocabulary: ['Tucano', 'Orion', '@orion', 'R&D <Ops>\r\nTeam']
 }
 
 const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status })
@@ -46,7 +46,7 @@ describe('OpenAI Realtime in the core', () => {
     expect(s.type).toBe('realtime')
     expect(s.model).toBe('gpt-realtime-2.1-mini') // the default when none is picked
     expect(s.audio.output.voice).toBe('marin')
-    expect(s.audio.input.transcription).toEqual({ model: 'gpt-transcribe', languages: ['pt'], keywords: ['Tucano', 'Orion', '@orion'] })
+    expect(s.audio.input.transcription).toEqual({ model: 'gpt-transcribe', languages: ['pt'], keywords: ['Tucano', 'Orion', '@orion', 'R&D Ops Team'] })
     expect(s.audio.input.turn_detection).toMatchObject({ type: 'semantic_vad', eagerness: 'low', create_response: true, interrupt_response: true })
     expect(s.audio.input.noise_reduction).toEqual({ type: 'far_field' })
     // Compact: past the context limit the oldest part goes, as Gemini's sliding window.

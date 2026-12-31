@@ -21,6 +21,7 @@ export interface VoiceProviderSettings {
 }
 
 export interface RealtimeSettings {
+  useTuca?: boolean
   enabled?: boolean
   provider?: RealtimeProviderId
   idleTimeoutSec?: number
@@ -157,6 +158,7 @@ export function resolveIdleTimeoutSec(value?: number): number {
 }
 
 export interface RealtimeConfigView {
+  useTuca: boolean
   enabled: boolean
   provider: RealtimeProviderId
   idleTimeoutSec: number
@@ -178,6 +180,7 @@ export interface RealtimeToolDecl {
 }
 
 export interface RealtimeDispatchedRun {
+  relay?: true
   messageId: string
   conversationId: string
   targetName: string
@@ -223,6 +226,7 @@ export type RealtimeSessionGrant = (
       tools: RealtimeToolDecl[]
     }
 ) & {
+  sessionId?: string
   // Requests sent by voice still open when the call starts: the call waits on them as on its own, so
   // "I'll tell you when it's done" is true after reconnecting too.
   openRequests?: Array<RealtimeDispatchedRun & { at: number }>

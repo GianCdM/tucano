@@ -4654,6 +4654,18 @@ function VoiceConversationCard(): ReactNode {
           </div>
         </Field>
 
+        <Field label={L('ui.voiceConversation.relayLabel')} hint={L('ui.voiceConversation.relayHint')}>
+          <select
+            aria-label={L('ui.voiceConversation.relayLabel')}
+            value={realtime?.useTuca ? 'tuca' : 'direct'}
+            disabled={saving}
+            onChange={(e) => void apply({ useTuca: e.target.value === 'tuca' })}
+          >
+            <option value="direct">{L('ui.voiceConversation.relayOff')}</option>
+            <option value="tuca">{L('ui.voiceConversation.relayTuca')}</option>
+          </select>
+        </Field>
+
         <Field label={L('ui.voiceConversation.idleTimeoutLabel')} hint={L('ui.voiceConversation.idleTimeoutHint')}>
           <select
             value={String(idleTimeoutSec)}

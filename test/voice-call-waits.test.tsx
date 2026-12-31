@@ -17,6 +17,7 @@ vi.mock('../src/renderer/src/store', () => ({
 vi.mock('../src/renderer/src/voice', () => ({ canRecord: () => true }))
 
 import { activityNotes, AGENT_SLOW_MS, askedNote, checkPending, idleLimitMs, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
+import type { RealtimeEvent } from '../src/renderer/src/realtime/transport'
 import { GeminiWebSocketTransport, setupError } from '../src/renderer/src/realtime/gemini-ws'
 import type { Message } from '../src/shared/types'
 
@@ -26,6 +27,8 @@ type Inner = {
   idleTimeoutMs: number
   resetIdleTimer: () => void
   disconnect: (reason?: string) => void
+  onEvent?: (event: RealtimeEvent) => void
+  handleServerMessage: (message: unknown) => void
 }
 
 function liveTransport(idleMs: number): { t: GeminiWebSocketTransport; inner: Inner; sent: unknown[]; ended: string[] } {
@@ -97,10 +100,49 @@ describe('silence while a request is open', () => {
   })
 })
 
+it('waits for the last Gemini transcription fragment before opening a Tuca request', () => {
+  const { t, inner } = liveTransport(60_000)
+  const events: RealtimeEvent[] = []
+  inner.onEvent = (e) => events.push(e)
+  inner.handleServerMessage({ serverContent: { inputTranscription: { text: 'O Orion subiu' } } })
+  inner.handleServerMessage({ toolCall: { functionCalls: [{ id: 'relay', name: 'relay_to_tuca' }] } })
+  expect(events.some((e) => e.type === 'tool_call')).toBe(false)
+  inner.handleServerMessage({ serverContent: { turnComplete: true } })
+  expect(events.some((e) => e.type === 'tool_call')).toBe(false)
+  inner.handleServerMessage({ serverContent: { inputTranscription: { text: ' às 7h42.', finished: true } } })
+  expect(events.slice(-2)).toEqual([
+    { type: 'transcript', role: 'user', text: 'O Orion subiu às 7h42.', final: true },
+    { type: 'tool_call', callId: 'relay', name: 'relay_to_tuca', args: {} }
+  ])
+  inner.resetIdleTimer()
+  // This test's fake disconnect does not clear the transport's idle timer.
+  t.setIdleTimeout(0)
+})
+
 describe('a request concludes when its work does', () => {
   const p: PendingAgentRun = { messageId: 'req', conversationId: 'dm-nina', targetName: 'Nina', agentId: 'nina', agentName: 'Nina', dispatchedAt: 1_000 }
   const name = (id: string): string | undefined => (id === 'nina' ? 'Nina' : undefined)
   const reply = (id: string, text: string, status: string, at: number): Message => ({ id, conversationId: 'dm-nina', author: { kind: 'agent', id: 'nina' }, text, at, run: { status, job: 'req', replyTo: 'req' } as unknown as Message['run'] })
+
+  it('reads the Tuca’s spoken reply only after the associated job ends', () => {
+    const progress = reply('progress', 'Working on it.', 'done', 24_000)
+    const final = reply('final', 'Long written response; only in chat.', 'done', 26_000)
+    final.run = { ...final.run!, replyTo: undefined, spoken: 'Orion sent it at seven forty-two.' }
+    const unrelated = reply('unrelated', 'From another job.', 'done', 27_000)
+    unrelated.run = { ...unrelated.run!, job: 'another-job', replyTo: 'another-request' }
+    const spokenPending = { ...p, relay: true as const }
+    const notified = new Set<string>()
+    const messages = { 'dm-nina': [progress, final, unrelated] }
+    const during = checkPending([spokenPending], messages, name, 28_000, notified, () => 'working')
+    expect(during.remaining).toHaveLength(1)
+    expect(during.notes.join(' ')).not.toContain('Long written response')
+    expect(checkPending(during.remaining, messages, name, 29_000, notified, () => 'done').remaining).toHaveLength(1)
+    final.run = { ...final.run!, voiceFinal: true }
+    const after = checkPending(during.remaining, messages, name, 30_000, notified, () => 'done')
+    expect(after.remaining).toEqual([])
+    expect(after.notes).toEqual([expect.stringContaining('Orion sent it at seven forty-two.')])
+    expect(after.notes[0]).not.toMatch(/Long written response|another job|summarize the answer/i)
+  })
 
   it('tells a reply on the way as progress and keeps waiting, then tells the end once the work is over', () => {
     const notified = new Set<string>()

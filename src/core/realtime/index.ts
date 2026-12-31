@@ -79,6 +79,7 @@ export function buildRealtimeConfigView(
     openai: shown('openai', settings?.providers?.openai)
   }
   return {
+    useTuca: settings?.useTuca === true,
     enabled: !!settings?.enabled,
     provider,
     idleTimeoutSec: resolveIdleTimeoutSec(settings?.idleTimeoutSec),
