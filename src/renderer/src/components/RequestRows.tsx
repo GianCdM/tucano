@@ -21,9 +21,7 @@ export function requestState(d: Delegation | undefined): { tone: string; text: s
   return { tone: 'is-warn', text: L('ui.requestRows.didNotFinish') }
 }
 
-// A request one agent wrote another reads as a folded line where it sits, not as that agent talking: in a DM
-// (where it came in), and in a channel or a thread too, where its whole brief in the asker's words was most
-// of what a person had to read. Anything else (an ordinary message): false.
+// A request from another agent has its own treatment so it reads as work between agents.
 export function isRequestRow(s: State, message: Message): boolean {
   const at = message.run?.delegation
   if (!at || at.rootId !== message.id || message.author.kind !== 'agent' || at.back) return false
@@ -42,7 +40,7 @@ const Face = ({ agent, size }: { agent: Agent | undefined; size: number }): Reac
 // A request as one folded line: who asked whom, how it stands, the start of what was asked. Open, the whole of it
 // and a way to the thread where it is answered. `replies`: that thread's messages.
 // `inThread`: it sits inside a thread, where the work it asked for goes on right below it.
-export const RequestRow = memo(function RequestRow({ message, replies, inThread = false }: { message: Message; replies: Message[]; inThread?: boolean }): ReactNode {
+export const RequestRow = memo(function RequestRow({ message, replies, inThread = false, threadLink }: { message: Message; replies: Message[]; inThread?: boolean; threadLink?: ReactNode }): ReactNode {
   const at = message.run?.delegation
   const d = useStore((s) => (at ? s.delegations.find((x) => x.id === at.id) : undefined))
   const asker = useStore((s) => (message.author.kind === 'agent' ? agentById(s, message.author.id) : undefined))
@@ -55,7 +53,7 @@ export const RequestRow = memo(function RequestRow({ message, replies, inThread 
 
   // The same count the thread link under a message makes: replies that ended, from others, after I last had the thread open.
   const done = replies.filter((m) => m.author.kind !== 'system' && m.run?.status !== 'working')
-  const fresh = threadOpen ? 0 : done.filter((m) => !isMine({ you }, m.author) && saidAt(m) > seen).length
+  const fresh = threadLink || threadOpen ? 0 : done.filter((m) => !isMine({ you }, m.author) && saidAt(m) > seen).length
 
   const askerName = asker?.name ?? L('ui.requestRows.agent')
   const askedName = asked?.name ?? L('ui.requestRows.agent')
@@ -71,18 +69,21 @@ export const RequestRow = memo(function RequestRow({ message, replies, inThread 
 
   // A request still going shows its deadline; one that ended, how long ago.
   const when = d && d.state !== 'open' ? ago(d.endedAt ?? message.at) : due ? L('ui.requestRows.dueClock', { clock: clock(due) }) : ago(message.at)
+  const showWhen = !threadLink || (d?.state === 'open' && !!due)
   const label = done.length === 0 ? L('ui.requestRows.openTheThread') : done.length === 1 ? L('ui.requestRows.seeTheReply') : L('ui.requestRows.seeTheDonecountReplies', { doneCount: done.length })
   const back = asker ? L('ui.requestRows.answerGoesBackToAskername', { askerName }) : L('ui.requestRows.answerGoesBackToWhoeverAsked')
 
   return (
-    <div className={`request-row ${open ? 'is-open' : ''}`} data-id={message.id}>
+    <div className={`request-row ${threadLink ? 'request-row--with-thread' : ''} ${open ? 'is-open' : ''}`} data-id={message.id}>
       <button className="request-row__head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="request-row__faces" aria-hidden="true">
-          <Face agent={asker} size={20} />
-          <span className="request-row__arrow">
-            <Icon name="chevron" size={11} />
-          </span>
-          <Face agent={asked} size={20} />
+          <Face agent={asker} size={threadLink ? 28 : 20} />
+          {!threadLink && (
+            <>
+              <span className="request-row__arrow"><Icon name="chevron" size={11} /></span>
+              <Face agent={asked} size={20} />
+            </>
+          )}
         </span>
         <span className="request-row__main">
           <span className="request-row__who">
@@ -95,11 +96,11 @@ export const RequestRow = memo(function RequestRow({ message, replies, inThread 
               </span>
             )}
           </span>
-          <span className="request-row__sum">{summary}</span>
+          {!open && <span className="request-row__sum">{summary}</span>}
         </span>
         <span className="request-row__side">
           {fresh > 0 && <span className="request-row__new">{fresh === 1 ? L('ui.requestRows.n1New') : L('ui.requestRows.freshNew', { fresh })}</span>}
-          <span className="request-row__when">{when}</span>
+          {showWhen && <span className="request-row__when">{when}</span>}
           <span className="request-row__chev" aria-hidden="true">
             <Icon name="chevron" size={14} />
           </span>
@@ -114,7 +115,7 @@ export const RequestRow = memo(function RequestRow({ message, replies, inThread 
             </Markdown>
           </div>
           <div className="request-row__acts">
-            {!inThread && (
+            {!inThread && !threadLink && (
               <button className="btn btn--primary btn--sm" onClick={() => openThread(at?.rootId ?? message.id)}>
                 {label}
               </button>
@@ -123,6 +124,7 @@ export const RequestRow = memo(function RequestRow({ message, replies, inThread 
           </div>
         </div>
       )}
+      {threadLink && <div className="request-row__thread">{threadLink}</div>}
     </div>
   )
 })

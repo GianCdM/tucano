@@ -1730,11 +1730,23 @@ export class Runner {
 
   stop(messageId: string): void {
     const c = this.controllers.get(messageId)
-    if (!c) return
+    if (!c) {
+      // A saved reply that never reached a controller must still be stoppable.
+      const msg = this.deps.db.message(messageId)
+      if (msg) this.stopUnstarted(msg)
+      return
+    }
     c.reason = 'stopped'
     // Read now: what was under way closes as "Stopped", whatever became of it.
     c.cut = (c.msg.run?.steps ?? []).filter((s) => s.status === 'running' && s.kind !== 'steer' && s.work !== 'think').map((s) => maskSecrets([s.what ?? s.label, s.detail].filter(Boolean).join(': ').replace(/\s+/g, ' ')).slice(0, 200))
     c.ctl.abort()
+  }
+
+  private stopUnstarted(msg: Message, cancelled = false): void {
+    const run = msg.run
+    if (run?.status !== 'working') return
+    const steps = run.steps.map((s): Step => s.status === 'running' && s.kind !== 'steer' ? { ...s, status: 'error', label: L('core.runs.stopped2') } : s)
+    this.update(msg, { run: { ...run, status: 'stopped', ...(cancelled && { cancelled: true }), steps, endedAt: Date.now() } })
   }
 
   // A person is deleting these messages: what was going on for them stops first, so nothing is left working on
@@ -2844,7 +2856,16 @@ export class Runner {
     // Docker was off last time: asked again now. Still off, the agent gets no computer tools and is told
     // why, so it says so in a sentence instead of spending a call on each tool to find out.
     let computerOff = computers ? await computers.unavailable?.(agent) : undefined
-    if (this.requestWorkedOn(msg)?.state === 'cancelled') return db.message(msg.id)
+    if (!this.hushed.has(msg.id)) {
+      const stored = db.message(msg.id)
+      if (stored?.run?.status !== 'working') return stored
+      if (this.requestWorkedOn(msg)?.state === 'cancelled') {
+        this.stopUnstarted(stored, true)
+        return db.message(msg.id)
+      }
+    } else if (this.requestWorkedOn(msg)?.state === 'cancelled') {
+      return undefined
+    }
     if (computerOff) computers = undefined
     // The Tuca's own computer is extra: without Docker he works without it, and doesn't bring it up.
     if (agent.kind === 'tuca') computerOff = undefined
@@ -6568,15 +6589,19 @@ ${note}`,
 
   // The open request this reply works on: the one it was started for, or else the one whose thread it is
   // in, when its author is the one doing it (another agent called there works on nobody's request).
-  private handedIn(msg: Pick<Message, 'threadId' | 'run' | 'author'>): Delegation | undefined {
+  private handedIn(msg: Pick<Message, 'threadId' | 'run' | 'author' | 'at'>): Delegation | undefined {
     const d = this.requestWorkedOn(msg)
     return d?.state === 'open' ? d : undefined
   }
 
-  private requestWorkedOn(msg: Pick<Message, 'threadId' | 'run' | 'author'>): Delegation | undefined {
+  private requestWorkedOn(msg: Pick<Message, 'threadId' | 'run' | 'author' | 'at'>): Delegation | undefined {
     const { db } = this.deps
-    const d = msg.run?.handed ? db.delegation(msg.run.handed) : msg.threadId ? db.delegationAt(msg.threadId) : undefined
-    return d && msg.author.kind === 'agent' && msg.author.id === d.to ? d : undefined
+    const handed = msg.run?.handed
+    const d = handed ? db.delegation(handed) : msg.threadId ? db.delegationAt(msg.threadId) : undefined
+    if (!d || msg.author.kind !== 'agent' || msg.author.id !== d.to) return undefined
+    // A person's follow-up after a request ended still lives in its thread, even though it starts new work.
+    if (!handed && d.state !== 'open' && d.endedAt !== undefined && msg.at > d.endedAt) return undefined
+    return d
   }
 
   // The last reply of whoever does a request, in the thread it is worked in, since it was asked.

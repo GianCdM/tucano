@@ -643,6 +643,47 @@ describe('work handed down the tree', () => {
     expect(by('orion', 'dm')).toHaveLength(2)
   }, 15_000)
 
+  it('answers a new message in the thread of a cancelled request', async () => {
+    const r = runner()
+    await r.send('dm', 'delegue a clara: responda o Fulano')
+    await r.idle()
+    const conversation = dmOf('clara')
+    const [root] = by('orion', conversation)
+    const d = db.delegationAt(root!.id)!
+    db.saveDelegation({ ...d, state: 'cancelled', endedAt: Date.now() - 1 })
+
+    await r.send(conversation, 'Pode explicar o resultado?', [], root!.id)
+    await r.idle()
+
+    expect(by('clara', conversation).at(-1)?.run).toMatchObject({ status: 'done', replyTo: mine(conversation).at(-1)!.id })
+    expect(by('clara', conversation).at(-1)?.run?.handed).toBeUndefined()
+    expect(db.delegation(d.id)?.state).toBe('cancelled')
+  })
+
+  it.each(['done', 'failed', 'cancelled'] as const)('resumes a direct follow-up after approval in a %s request thread', async (state) => {
+    const r = runner()
+    await r.send('dm', 'delegue a clara: responda o Fulano')
+    await r.idle()
+    const conversation = dmOf('clara')
+    const [root] = by('orion', conversation)
+    const d = db.delegationAt(root!.id)!
+    const now = Date.now()
+    db.saveDelegation({ ...d, state, endedAt: now - 100 })
+    db.saveMessage({ id: 'follow-up', conversationId: conversation, threadId: root!.id, at: now - 10, author: { kind: 'person', id: db.ownerId() }, text: 'Pode continuar?' })
+    db.saveMessage({ id: 'needs-approval', conversationId: conversation, threadId: root!.id, at: now, author: { kind: 'agent', id: 'clara' }, text: '', run: { status: 'waiting_approval', steps: [], replyTo: 'follow-up', approvalId: 'follow-up-approval' } })
+    db.createApproval({ id: 'follow-up-approval', hash: 'test', agentId: 'clara', conversationId: conversation, messageId: 'needs-approval', connectorId: 'test', connectorName: 'Test', tool: 'test', args: {}, why: '', state: 'pending', highRisk: false, createdAt: now, expiresAt: now + 60_000 })
+    const turns = claude.turns.length
+
+    await r.decide('follow-up-approval', 'refused')
+    await r.idle()
+
+    expect(db.approval('follow-up-approval')?.state).toBe('refused')
+    expect(claude.turns).toHaveLength(turns + 1)
+    expect(by('clara', conversation).at(-1)).toMatchObject({ threadId: root!.id, run: { status: 'done', continues: 'needs-approval' } })
+    expect(by('clara', conversation).at(-1)?.run?.handed).toBeUndefined()
+    expect(db.delegation(d.id)?.state).toBe(state)
+  })
+
   it('tells whoever asked when the deadline goes by, once', async () => {
     const r = runner()
     await r.send('dm', 'delegue a clara: demore 2 s, prazo de 1 h')
