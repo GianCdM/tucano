@@ -397,7 +397,13 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   }
 
   setMuted(muted: boolean): void {
+    const wasMuted = this.muted
     this.muted = muted
+    // Muted, the mic sends no frames, so the VAD never hears the silence that ends a sentence and holds the
+    // turn until unmute. audioStreamEnd closes it now; the next frame after unmute reopens the stream.
+    if (muted && !wasMuted && this.setupDone && !this.closed && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }))
+    }
     if (muted) this.onEvent?.({ type: 'level', input: 0, output: this.activeSources.size > 0 ? 0.3 : 0 })
   }
 
