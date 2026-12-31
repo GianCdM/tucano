@@ -21,6 +21,7 @@ import { COFRE } from '../../../shared/vault'
 import {
   DEFAULT_IDLE_TIMEOUT_SEC,
   DEFAULT_REALTIME_PROVIDER,
+  REALTIME_PROVIDERS,
   REALTIME_PROVIDER_DEFAULTS,
   VOICE_CONTEXT_PRESETS,
   basicRealtimeOptions,
@@ -4391,26 +4392,76 @@ export function voiceLabel(v: VoiceOption): string {
   return [v.name, style, v.gender ? L(GENDER_WORDS[v.gender]) : ''].filter(Boolean).join(' · ')
 }
 
-// The model and the voice. The models are the short list in shared/realtime.ts with "Other model…" last, the
-// way the agents' model picker has it (same text, same Select, a field for the exact name); the key only marks
-// one it lacks. The voices, from the provider (or the basic list), searchable in the same Select with "Other voice…".
-export function VoicePickers({ provider, pSettings, options, saving, apply }: { provider: RealtimeProviderId; pSettings: VoiceProviderSettings; options: RealtimeOptions; saving: boolean; apply: (patch: Parameters<typeof realtimeConfigure>[0]) => Promise<void> }): ReactNode {
+type VoicePickerProps = {
+  provider: RealtimeProviderId
+  pSettings: VoiceProviderSettings
+  options: RealtimeOptions
+  saving: boolean
+  apply: (patch: Parameters<typeof realtimeConfigure>[0]) => Promise<void>
+}
+
+// Keep the curated model list usable before a key is saved, as in the classifier setup.
+export function VoiceModelPicker({ provider, pSettings, options, saving, apply }: VoicePickerProps): ReactNode {
   const [typingModel, setTypingModel] = useState<RealtimeProviderId | null>(null)
-  const [typingVoice, setTypingVoice] = useState<RealtimeProviderId | null>(null)
   const defaultModel = REALTIME_PROVIDER_DEFAULTS[provider].defaultModel
-  // The old default saved by the old field is no choice (shared/realtime.ts): it shows as the recommended one.
+  // An old saved default follows the current one (shared/realtime.ts).
   const model = chosenModel(provider, pSettings.model) ?? ''
   // One saved outside the list stays as it is, shown as one's own: nothing is swapped for it.
   const ownModel = typingModel === provider || (!!model && !options.models.some((m) => m.id === model))
+  const vendor = providerSpec(provider).label
   const picked = options.models.find((m) => m.id === (model || defaultModel))
   const modelOptions = [
     ...options.models.map((m) => {
-      const name = m.id === defaultModel ? L('ui.voiceConversation.modelRecommended', { model: m.id }) : m.id
-      // The recommended one saves as no choice, so it follows the default when that changes.
+      const name = `${vendor} · ${m.id}`
+      // Saving the default keeps the selection tied to future defaults.
       return { value: m.id === defaultModel ? '' : m.id, label: m.unavailable ? L('ui.voiceConversation.modelNotOnKey', { model: name }) : name }
     }),
     { value: OWN_MODEL, label: L('ui.harness.otherModel') }
   ]
+  return (
+    <Field label={L('ui.pages.model')} hint={options.listed.models ? L('ui.voiceConversation.modelCheckedHint') : L('ui.voiceConversation.modelCuratedHint')}>
+      <div className="model-picker">
+        <Select
+          className="grow"
+          aria-label={L('ui.pages.model')}
+          value={ownModel ? OWN_MODEL : model}
+          tooltip={ownModel ? (model || undefined) : modelOptions.find((o) => o.value === model)?.label}
+          disabled={saving}
+          options={modelOptions}
+          onChange={(v) => {
+            if (v === OWN_MODEL) {
+              setTypingModel(provider)
+              return
+            }
+            setTypingModel(null)
+            void apply({ provider, providerSettings: { model: v ?? '' } })
+          }}
+        />
+        {ownModel && (
+          <input
+            key={`rt-model-${provider}-${model}`}
+            className="model-name grow"
+            aria-label={L('ui.harness.otherModel')}
+            autoFocus={typingModel === provider && !model}
+            spellCheck={false}
+            defaultValue={model}
+            placeholder={L('ui.harness.exactModelName')}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+            onBlur={(e) => {
+              const v = e.currentTarget.value.trim()
+              if (!v || options.models.some((m) => m.id === v)) setTypingModel(null)
+              if (v !== model) void apply({ provider, providerSettings: { model: v } })
+            }}
+          />
+        )}
+      </div>
+      {!ownModel && picked?.unavailable && <p className="hint hint--warn">{L('ui.voiceConversation.modelNotOnKeyWarn', { model: picked.id })}</p>}
+    </Field>
+  )
+}
+
+export function VoicePicker({ provider, pSettings, options, saving, apply }: VoicePickerProps): ReactNode {
+  const [typingVoice, setTypingVoice] = useState<RealtimeProviderId | null>(null)
   const voice = pSettings.voice?.trim() ?? ''
   const ownVoice = typingVoice === provider || (!!voice && !options.voices.some((v) => v.id === voice))
   const voiceOptions = [
@@ -4419,88 +4470,48 @@ export function VoicePickers({ provider, pSettings, options, saving, apply }: { 
     { value: OWN_VOICE, label: L('ui.voiceConversation.otherVoice') }
   ]
   return (
-    <>
-      <Field label={L('ui.voiceConversation.modelLabel')} hint={options.listed.models ? L('ui.voiceConversation.modelCheckedHint') : L('ui.voiceConversation.modelCuratedHint')}>
-        <div className="model-picker">
-          <Select
-            className="grow"
-            aria-label={L('ui.voiceConversation.modelLabel')}
-            value={ownModel ? OWN_MODEL : model}
-            tooltip={ownModel ? (model || undefined) : modelOptions.find((o) => o.value === model)?.label}
-            disabled={saving}
-            options={modelOptions}
-            onChange={(v) => {
-              if (v === OWN_MODEL) {
-                setTypingModel(provider)
-                return
-              }
-              setTypingModel(null)
-              void apply({ provider, providerSettings: { model: v ?? '' } })
+    <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={provider === 'openai' ? L('ui.voiceConversation.voiceOpenaiHint') : options.listed.voices ? L('ui.voiceConversation.voiceListedHint') : L('ui.voiceConversation.voiceBasicHint')}>
+      <div className="model-picker">
+        <Select
+          className="grow"
+          aria-label={L('ui.voiceConversation.voiceNameLabel')}
+          value={ownVoice ? OWN_VOICE : voice}
+          tooltip={ownVoice ? (voice || undefined) : voiceOptions.find((o) => o.value === voice)?.label}
+          disabled={saving}
+          searchable
+          options={voiceOptions}
+          onChange={(v) => {
+            if (v === OWN_VOICE) {
+              setTypingVoice(provider)
+              return
+            }
+            setTypingVoice(null)
+            void apply({ provider, providerSettings: { voice: v ?? '' } })
+          }}
+        />
+        {ownVoice && (
+          <input
+            key={`rt-voice-${provider}-${voice}`}
+            className="model-name grow"
+            aria-label={L('ui.voiceConversation.otherVoice')}
+            autoFocus={typingVoice === provider && !voice}
+            spellCheck={false}
+            defaultValue={voice}
+            placeholder={L('ui.voiceConversation.exactVoiceName')}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+            onBlur={(e) => {
+              const v = e.currentTarget.value.trim()
+              if (!v || options.voices.some((x) => x.id === v)) setTypingVoice(null)
+              if (v !== voice) void apply({ provider, providerSettings: { voice: v } })
             }}
           />
-          {ownModel && (
-            <input
-              key={`rt-model-${provider}-${model}`}
-              className="model-name grow"
-              aria-label={L('ui.harness.otherModel')}
-              autoFocus={typingModel === provider && !model}
-              spellCheck={false}
-              defaultValue={model}
-              placeholder={L('ui.harness.exactModelName')}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
-              onBlur={(e) => {
-                const v = e.currentTarget.value.trim()
-                if (!v || options.models.some((m) => m.id === v)) setTypingModel(null)
-                if (v !== model) void apply({ provider, providerSettings: { model: v } })
-              }}
-            />
-          )}
-        </div>
-        {!ownModel && picked?.unavailable && <p className="hint hint--warn">{L('ui.voiceConversation.modelNotOnKeyWarn', { model: picked.id })}</p>}
-      </Field>
-      <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={provider === 'openai' ? L('ui.voiceConversation.voiceOpenaiHint') : options.listed.voices ? L('ui.voiceConversation.voiceListedHint') : L('ui.voiceConversation.voiceBasicHint')}>
-        <div className="model-picker">
-          <Select
-            className="grow"
-            aria-label={L('ui.voiceConversation.voiceNameLabel')}
-            value={ownVoice ? OWN_VOICE : voice}
-            tooltip={ownVoice ? (voice || undefined) : voiceOptions.find((o) => o.value === voice)?.label}
-            disabled={saving}
-            searchable
-            options={voiceOptions}
-            onChange={(v) => {
-              if (v === OWN_VOICE) {
-                setTypingVoice(provider)
-                return
-              }
-              setTypingVoice(null)
-              void apply({ provider, providerSettings: { voice: v ?? '' } })
-            }}
-          />
-          {ownVoice && (
-            <input
-              key={`rt-voice-${provider}-${voice}`}
-              className="model-name grow"
-              aria-label={L('ui.voiceConversation.otherVoice')}
-              autoFocus={typingVoice === provider && !voice}
-              spellCheck={false}
-              defaultValue={voice}
-              placeholder={L('ui.voiceConversation.exactVoiceName')}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
-              onBlur={(e) => {
-                const v = e.currentTarget.value.trim()
-                if (!v || options.voices.some((x) => x.id === v)) setTypingVoice(null)
-                if (v !== voice) void apply({ provider, providerSettings: { voice: v } })
-              }}
-            />
-          )}
-        </div>
-      </Field>
-    </>
+        )}
+      </div>
+    </Field>
   )
 }
 
-function VoiceConversationCard(): ReactNode {
+export function VoiceConversationCard(): ReactNode {
   const realtime = useStore((s) => s.settings.realtime)
   const keys = useStore((s) => s.settings.realtimeKeys)
   const enabled = !!realtime?.enabled
@@ -4516,7 +4527,8 @@ function VoiceConversationCard(): ReactNode {
   const [advanced, setAdvanced] = useState(false)
   const [liveOpen, setLiveOpen] = useState(false)
   // What can be picked: the basic lists at once, the provider's (read in the core, with the key) when they come.
-  const [options, setOptions] = useState<RealtimeOptions>(() => basicRealtimeOptions(provider))
+  const [checkedOptions, setCheckedOptions] = useState<{ provider: RealtimeProviderId; value: RealtimeOptions }>()
+  const options = hasKey && checkedOptions?.provider === provider ? checkedOptions.value : basicRealtimeOptions(provider)
   const [keyRev, setKeyRev] = useState(0) // a key saved over another: asked again
   // realtimeOptions is admin-only; the card is shown to admins, but the effect checks too.
   const admin = useStore(amAdmin)
@@ -4525,8 +4537,10 @@ function VoiceConversationCard(): ReactNode {
   useEffect(() => {
     if (!admin) return
     let live = true
-    setOptions(basicRealtimeOptions(provider))
-    if (hasKey && REALTIME_PROVIDER_DEFAULTS[provider].supported) void realtimeOptions(provider).then((o) => live && setOptions(o)).catch(() => {})
+    setCheckedOptions(undefined)
+    if (hasKey && REALTIME_PROVIDER_DEFAULTS[provider].supported) {
+      void realtimeOptions(provider).then((value) => { if (live) setCheckedOptions({ provider, value }) }).catch(() => {})
+    }
     return () => {
       live = false
     }
@@ -4543,6 +4557,9 @@ function VoiceConversationCard(): ReactNode {
       setSaving(false)
     }
   }
+
+  const pickers = { provider, pSettings, options, saving, apply }
+  const vendor = providerSpec(provider).label
 
   const presetLabel = (p: VoiceContextPreset): string =>
     p === 'compact'
@@ -4571,42 +4588,37 @@ function VoiceConversationCard(): ReactNode {
           {L('ui.voiceConversation.enableLabel')}
         </label>
 
-        <Field label={L('ui.voiceConversation.providerLabel')}>
-          <div className="voice-setup__choices" role="radiogroup" aria-label={L('ui.voiceConversation.providerLabel')}>
-            {(['gemini', 'openai'] as const).map((id) => {
-              const spec = REALTIME_PROVIDER_DEFAULTS[id]
-              const selected = provider === id
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={!spec.supported || saving}
-                  className={`voice-choice ${selected ? 'is-on' : ''}`}
-                  onClick={() => void apply({ provider: id })}
-                >
-                  <span>
-                    <b>{L(id === 'gemini' ? 'ui.voiceConversation.providerGeminiName' : 'ui.voiceConversation.providerOpenaiName')}</b>
-                    {!spec.supported && <span className="muted"> · {L('ui.voiceConversation.comingSoon')}</span>}
-                  </span>
-                  <small>{id === 'gemini' ? L('ui.voiceConversation.providerGeminiHint') : L('ui.voiceConversation.providerOpenaiHint')}</small>
-                </button>
-              )
-            })}
-          </div>
+        <Field label={L('ui.pages.provider')}>
+          <Select
+            aria-label={L('ui.pages.provider')}
+            value={provider}
+            disabled={saving}
+            options={REALTIME_PROVIDERS.filter((id) => REALTIME_PROVIDER_DEFAULTS[id].supported).map((id) => ({
+              value: id,
+              label: providerSpec(id).label,
+              hint: chosenModel(id, realtime?.providers?.[id]?.model) ?? REALTIME_PROVIDER_DEFAULTS[id].defaultModel
+            }))}
+            onChange={(id) => {
+              if (id !== 'gemini' && id !== 'openai') return
+              setApiKeyDraft('')
+              void apply({ provider: id })
+            }}
+          />
         </Field>
 
+        <VoiceModelPicker {...pickers} />
+
         <Field
-          label={L('ui.voiceConversation.apiKeyLabel')}
-          hint={hasKey ? L('ui.voiceConversation.apiKeySavedHint') : L('ui.voiceConversation.apiKeyEmptyHint')}
+          label={L('ui.pages.labelKey', { label: vendor })}
+          hint={hasKey ? L('ui.voiceConversation.apiKeySavedHint') : L(provider === 'gemini' ? 'ui.voiceConversation.providerGeminiHint' : 'ui.voiceConversation.providerOpenaiHint')}
           error={error || (hasKey ? options.error : undefined)}
         >
           <div className="row row--center gap-sm">
             <input
               type="password"
               value={apiKeyDraft}
-              placeholder={hasKey ? '••••••••••••••••' : L('ui.voiceConversation.apiKeyPlaceholder')}
+              aria-label={L('ui.pages.labelKey', { label: vendor })}
+              placeholder={hasKey ? '••••••••••••••••' : L('ui.pages.pasteTheKeyHere')}
               onChange={(e) => setApiKeyDraft(e.target.value)}
             />
             <button
@@ -4620,7 +4632,7 @@ function VoiceConversationCard(): ReactNode {
                 void apply({ provider, apiKey: k }).then(() => setKeyRev((n) => n + 1))
               }}
             >
-              {L('ui.voiceConversation.saveKey')}
+              {L('ui.pages.save')}
             </button>
             {hasKey && (
               <button
@@ -4629,7 +4641,7 @@ function VoiceConversationCard(): ReactNode {
                 disabled={saving}
                 onClick={() => void apply({ provider, clearKey: true })}
               >
-                {L('ui.voiceConversation.removeKey')}
+                {L('ui.pages.removeKey')}
               </button>
             )}
           </div>
@@ -4683,7 +4695,7 @@ function VoiceConversationCard(): ReactNode {
         <div className="voice-prefs__row">
           {enabled && hasKey && (
             <button type="button" className="btn btn--primary btn--sm" onClick={() => setLiveOpen(true)}>
-              <Icon name="waveform" size={14} /> {L('ui.voiceConversation.talkByVoice')}
+              <Icon name="waveform" size={14} /> {L('ui.voiceConversation.testVoiceCall')}
             </button>
           )}
           <button
@@ -4698,7 +4710,7 @@ function VoiceConversationCard(): ReactNode {
 
         {advanced && (
           <div className="voice-advanced__body">
-            <VoicePickers provider={provider} pSettings={pSettings} options={options} saving={saving} apply={apply} />
+            <VoicePicker {...pickers} />
             <Field label={L('ui.voiceConversation.recentTurnsLabel')}>
               <input
                 key={`rt-turns-${provider}-${resolved.preset}`}
