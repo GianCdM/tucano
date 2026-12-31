@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { L, locale } from '../shared/lang'
+import { MAX_SPOKEN_LENGTH, VOICE_REPLY, voiceReplyTool } from './realtime/relay'
 import { monthlyCeiling } from '../shared/limits'
 import { friendly, toolLabel } from '../shared/errors'
 import { NODE_APPROVED, NODE_BASH } from './node-server'
@@ -858,11 +859,11 @@ export class Runner {
   // `answers`: the question this answers, from the inbox or the decisions card (its asker answers,
   // wherever the person writes from). The caller checked that they may answer it.
   // `id`: the message's, chosen by the caller (src/core/mcp.ts waits on its replies); `via`: a harness sent it over MCP.
-  async send(conversationId: string, text: string, images: ImageUpload[] = [], threadId?: string, by?: string, opts: { answers?: string; files?: FileUpload[]; id?: string; via?: string; mode?: 'steer'; steerTo?: string; again?: { id: string; before: string } } = {}): Promise<void> {
+  async send(conversationId: string, text: string, images: ImageUpload[] = [], threadId?: string, by?: string, opts: { answers?: string; files?: FileUpload[]; id?: string; via?: string; voiceRelayFrom?: string; mode?: 'steer'; steerTo?: string; again?: { id: string; before: string } } = {}): Promise<void> {
     const { db, emit } = this.deps
     const conv = db.conversation(conversationId)
     // "/objetivo …" from before: every message now runs until it's done, so it reads as the message itself.
-    const typed = withoutGoal(text.trim())
+    const typed = opts.voiceRelayFrom ? text.trim() : withoutGoal(text.trim())
     const pictures = this.deps.dataDir ? images.filter((i) => IMAGE_MIMES.includes(i.mime)).slice(0, MAX_IMAGES_PER_MESSAGE) : []
     const docs = this.deps.dataDir ? (opts.files ?? []).filter((f) => typeof f?.name === 'string' && typeof f.data === 'string' && f.data.length > 0).slice(0, MAX_FILES_PER_MESSAGE) : []
     if (!conv) return
@@ -886,7 +887,7 @@ export class Runner {
     // call, as when it was sent, and nothing is posted. It answers no question: that was done the first time.
     const edited = opts.again ? db.message(opts.again.id) : undefined
     if (opts.again && !edited) return
-    let asked = edited ? undefined : opts.answers ? (named?.conversationId === conv.id ? named : undefined) : this.pendingQuestion(conv.id, thread)
+    let asked = edited ? undefined : opts.answers ? (named?.conversationId === conv.id ? named : undefined) : opts.voiceRelayFrom ? undefined : this.pendingQuestion(conv.id, thread)
     // With more than one person here, a group's agents do something only when called with @ (decisions
     // 21, 22 and 24 of the team mode): no router, nothing told to whoever waits, and an answer to an
     // agent's question names it too, unless it comes from its card. Their answers go in the thread of
@@ -926,13 +927,14 @@ export class Runner {
       return
     }
 
-    const mine: Message = edited ?? { id: opts.id ?? randomUUID(), conversationId, author: { kind: 'person', id: writer.id }, text: body, at: Date.now(), ...(thread ? { threadId: thread } : {}), ...(opts.via ? { via: opts.via } : {}) }
+    const mine: Message = edited ?? { id: opts.id ?? randomUUID(), conversationId, author: { kind: 'person', id: writer.id }, text: body, at: Date.now(), ...(thread ? { threadId: thread } : {}), ...(opts.via ? { via: opts.via } : {}), ...(opts.voiceRelayFrom ? { voiceRelayFrom: opts.voiceRelayFrom } : {}) }
     // An answer goes in the thread of what it answers. A message of mine outside one opens it
     // only where the conversation answers in threads; elsewhere the answers follow in the conversation.
     // With more than one person a call opens its thread too, but an answer to a question asked outside one
     // (a routine's, say) goes on where it was asked.
     // A conversation between two people stays a chat: its agent answers below, as before.
-    const replyIn = thread ?? (conv.threads || (team && !conv.pair && !asked) ? mine.id : undefined)
+    // Unlike a typed Tuca DM, one voice call may start several independent jobs here.
+    const replyIn = thread ?? (opts.voiceRelayFrom || conv.threads || (team && !conv.pair && !asked) ? mine.id : undefined)
     for (const img of pictures) this.keepImage(mine, img)
     const reading = docs.map((f) => this.keepFile(mine, f))
     if (!edited) {
@@ -940,7 +942,7 @@ export class Runner {
       emit({ type: 'message', message: mine })
     }
     const rev = this.revision(mine.id)
-    const calledPeople = this.callPeople(conv, mine, writer.name, writer.id, typed, opts.again?.before) // what they wrote: an option's label never calls anyone
+    const calledPeople = opts.voiceRelayFrom ? [] : this.callPeople(conv, mine, writer.name, writer.id, typed, opts.again?.before) // what they wrote: an option's label never calls anyone
     if (confirmed !== undefined && q) return this.confirm(q.id, confirmed, writer)
 
     // A conversation between two people has no agents of its own: either of them calls one in with @, among
@@ -1128,7 +1130,7 @@ export class Runner {
       // With more than one person, a group's agents answer only when called, in the message's thread (send).
       const team = conv.kind === 'channel' && db.severalPeople()
       if (team && !named.length) continue
-      const threadId = m.threadId ?? ((team && !conv.pair) || conv.threads ? m.id : undefined)
+      const threadId = m.threadId ?? (m.voiceRelayFrom || (team && !conv.pair) || conv.threads ? m.id : undefined)
       const rev = this.revision(m.id)
       if (!named.length && conv.kind !== 'dm' && members.length > 1) this.runIn(conv.id, () => this.routeAndRun(conv, members, m.threadId, m.id, true), m, cap)
       else for (const agent of named.length ? named : members) this.runIn(conv.id, () => this.startReply(agent, conv, { depth: 1, ...(threadId ? { threadId } : {}), replyTo: m.id, rev }, { urgent: true, parallel: true }), m, cap)
@@ -2539,6 +2541,8 @@ export class Runner {
     // set off by the message it answers. One with none starts its own (a routine's run, an approval's outcome).
     const jobId = opts.job ?? opts.existing?.run?.job ?? replyTo ?? msg.id
     // A message sent again, edited, is new work: what its old words set off is over, and its brakes count from here.
+    const voiceRelayFrom = agent.kind === 'tuca' ? db.message(jobId)?.voiceRelayFrom : undefined
+    let spoken: string | undefined
     const had = this.jobOf(jobId)
     const job = had && !(opts.rev && had.createdAt < opts.rev) ? had : this.startJob(jobId, conv, msg.threadId, replyTo, task)
     // A routine's run, tried again by the routine or by hand, still answers the routine's message.
@@ -3202,6 +3206,7 @@ ${note}`,
       ? db.conversations().filter((c) => c.kind === 'channel' && !c.archived && c.id !== conv.id && c.members.includes(agent.id))
       : []
     const ownTools: ToolDef[] = [
+      ...(voiceRelayFrom ? [voiceReplyTool()] : []),
       askUserFor(others.map((p) => (p.id === db.ownerId() ? ownerName || p.name : p.name))),
       // Only where a person reads the reply: a routine's run has no one there, and handed work goes back to an agent.
       ...(boss || opts.routine || routineAskId ? [] : [NEXT_STEPS]),
@@ -3325,6 +3330,12 @@ ${note}`,
     }
 
     const runTool = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+        if (name === VOICE_REPLY && voiceRelayFrom) {
+          const text = typeof args['text'] === 'string' ? args['text'].trim() : ''
+          if (!text || text.length > MAX_SPOKEN_LENGTH) return textResult(L('core.realtime.tool.voiceReply.invalid', { limit: MAX_SPOKEN_LENGTH }), true)
+          spoken = text
+          return textResult(L('core.realtime.tool.voiceReply.saved'))
+        }
         if (own && !OWN_TOOLS.has(name) && !exposed.has(name)) return textResult(L('core.runs.notInWorkNobodyAskedFor', { me: settings.workspaceName }), true)
         if (name === ASK_USER.name) {
           const parsed = parseQuestions(args)
@@ -4912,8 +4923,17 @@ ${note}`,
         : undefined,
       builderGuide: proposes ? [builderGuide({ tuca: helps, me: settings.workspaceName, applyNow: helps && !!this.deps.applyNow && appliesNow(settings), admin: isAdmin(requester) }), helps && helperSection((requester.role === 'owner' ? settings.viewMode : db.prefs(requester.id).viewMode) === 'leve')].filter(Boolean).join('\n\n') : undefined
     }
-    const system = systemPrompt(promptOpts)
-    const live = liveContext(promptOpts)
+    const system = [systemPrompt(promptOpts), voiceRelayFrom && L('core.realtime.tucaRole')].filter(Boolean).join('\n\n')
+    const voiceSource = voiceRelayFrom && voiceRelayFrom !== conv.id ? db.conversation(voiceRelayFrom) : undefined
+    const sourceContext = voiceSource && !voiceSource.archived && requester.id && sees.canSeeConversation(requester, voiceSource) ? [
+      L('core.realtime.tucaSource', { place: voiceSource.kind === 'dm' ? db.agent(voiceSource.name)?.name ?? voiceSource.name : `#${voiceSource.name}` }),
+      ...db.recentMessages(voiceSource.id, 24, null).filter((m) => !m.voiceSessionId && !m.voiceRelayFrom && (m.author.kind === 'person' || m.author.kind === 'agent') && sees.visibleAt(requester, m))
+        .slice(-12).map((m) => L('core.realtime.tucaSourceLine', {
+          who: m.author.kind === 'agent' ? db.agent(m.author.id)?.name ?? L('core.runs.agent2') : m.author.kind === 'person' ? db.person(m.author.id)?.name ?? requester.name : '',
+          text: snip(m.text, 400)
+        }))
+    ].join('\n') : ''
+    const live = [liveContext(promptOpts), sourceContext].filter(Boolean).join('\n\n')
     // Not kept on the run: it is written again from the steps on each try.
     const told = ran.length
       ? [task, L('core.runs.yourLastTryFailedPartWay'), `${L('core.runs.stepsYouTook')}:\n${stepList(ran)}`].filter(Boolean).join('\n\n')
@@ -5207,7 +5227,7 @@ ${note}`,
         text: msg.text ? `${msg.text} …` : '',
         run: { ...base, ...again, status: 'limit_reached', steps: closeThinking('error', L('core.runs.stoppedAtTheTokenLimit')), error: L('core.runs.iHitMyTokenLimitForThisMonth') }
       })
-    } else if (result && !msg.text.trim() && !result.text.trim() && !narration?.trim() && !questions && !proposed && !(approval && db.approval(approval.id)?.state === 'pending') && !delegated.length && !answeredUp && !artifactIds.length && !routineAskId && workedOn({ ...base, status: 'done', steps: msg.run?.steps ?? [] })) {
+    } else if (result && !msg.text.trim() && !result.text.trim() && !narration?.trim() && !spoken && !questions && !proposed && !(approval && db.approval(approval.id)?.state === 'pending') && !delegated.length && !answeredUp && !artifactIds.length && !routineAskId && workedOn({ ...base, status: 'done', steps: msg.run?.steps ?? [] })) {
       // It worked and ended without writing a word: whoever asked would get nothing back, and a request
       // handed to it would close as done and empty. It goes on once by itself, told what it did, to write
       // the answer without doing it again; a second time it is a failure, and whoever asked hears so.
@@ -5222,12 +5242,12 @@ ${note}`,
       const up = question && handedNow && !handedNow.private && askedTo.id === requester.id ? handedNow : undefined
       if (question && !up) this.asked(agent, msg, question, askedTo, requester, confirming, settings)
       // Streamed text keeps every model call of the turn; the final result may hold only the last one.
-      const text = msg.text.trim() ? msg.text.trim() : result.text.trim() ? result.text : (narration ?? '') // said it all before its last tool
+      const text = msg.text.trim() ? msg.text.trim() : result.text.trim() ? result.text : (narration || spoken || '') // said it all before its last tool
       // A card of next steps goes on a reply that's done: it asks nothing of anyone, so it's no question,
       // no inbox item and no slot. An approval or a question in the same turn is what counts instead.
       const carded = !!proposed && !questions && !waiting
       const card = carded ? { questions: [proposed!], stepsOpen: true as const, ...(db.people().length > 1 ? { askedTo: requester.id } : {}) } : {}
-      const run: Run = { ...base, ...card, status: questions ? 'waiting_input' : waiting ? 'waiting_approval' : 'done', steps: closeThinking('done', L('core.runs.replied')) }
+      const run: Run = { ...base, ...card, ...(spoken && !questions && !waiting && !delegated.length ? { spoken } : {}), status: questions ? 'waiting_input' : waiting ? 'waiting_approval' : 'done', steps: closeThinking('done', L('core.runs.replied')) }
       // The new card and the closing of the one it replaces are written together: a restart finds one open, never two.
       const replaced = db.tx(() => {
         const closed = carded ? this.closeOpenSteps(agent.id, msg) : []

@@ -110,10 +110,10 @@ The table shows the first of three runs. The query counts matched across all thr
 
 ## Known gaps
 
-Two tests assert the current behavior. Each one names what is missing and what is kept. A fix should change those tests to the behavior described below.
+One test still asserts a known gap and names what is missing and what is kept. A fix should change that test to the behavior described below.
 
 1. **Only the owner keeps the older page marker.** A recent reply brings a thread from before the first invitation into the opening. When the core removes the original message from the snapshot for the admin and both members, it also drops the `since` marker for `#general`. All three can read `general 001` through `general 009` by calling `olderMessages` directly. They should also be able to scroll back to these messages without seeing any history from before the invitation.
-2. **Paging skips a message tied with a page's edge.** `olderMessages` ends a page at its 100th message outside threads, and the next page starts strictly before that millisecond. One of `general 010` and `general 011` goes missing. The query orders by time alone, so the test accepts either as the missing message. The opening and subsequent pages should each preserve ties so every message appears once.
+2. **Paging skips a message tied with a page's edge (fixed).** `olderMessages` now loads the page by timestamp range back to the oldest message on the page, preserving ties and ordering by `(at, rowid)`. Both `general 010` and `general 011` stay on the page and the next page continues without skips or repeats.
 
 ## Limits
 

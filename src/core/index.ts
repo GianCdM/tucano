@@ -873,7 +873,19 @@ const usageError = (area: 'turn' | 'action' | 'connector' | 'engine', e: unknown
 // A person did something, by the name of the call and nothing it carried; the same thing again within a minute (a
 // page that saves as it's typed) is one. A change of settings says which ones, never to what.
 const DID_EVERY_MS = 60_000
-// How far back a new voice call is told about the requests calls sent (realtimeStart).
+// The selected tools and unread transcript belong to this call, even if settings change mid-call.
+interface VoiceCall {
+  personId: string
+  conversationId: string
+  useTuca: boolean
+  touchedAt: number
+  turns: string[]
+  requests: Set<string>
+}
+const voiceCalls = new Map<string, VoiceCall>()
+const VOICE_CALL_EXPIRY_MS = 30 * 60_000
+
+// How far back a new voice call is told about earlier requests sent by voice.
 const VOICE_REQUESTS_MS = 3 * 3_600_000
 const lastDid = new Map<string, number>()
 function usageDid(person: Person, method: Method, params: unknown): void {
@@ -2001,7 +2013,21 @@ const runner = new Runner({
     return !!by && isAdmin(by) && readsFor(by)(reply)
   },
   // Once the reply it ended with is written down.
-  workEnded: (job) => void setImmediate(usageWork, job),
+  workEnded: (job) => {
+    const request = db.message(job.id)
+    if (request?.voiceRelayFrom) {
+      const agentId = db.conversation(request.conversationId)?.name
+      const final = db.repliesOfJob(job.id, job.createdAt).findLast((m) =>
+        m.conversationId === request.conversationId && m.author.kind === 'agent' && m.author.id === agentId && m.run && !m.run.delegation && m.run.status !== 'working'
+      )
+      if (final?.run) {
+        const message: Message = { ...final, run: { ...final.run, voiceFinal: true } }
+        db.saveMessage(message)
+        emit({ type: 'message', message })
+      }
+    }
+    setImmediate(usageWork, job)
+  },
   turnEnded: (t) => {
     const status = t.status === 'stopped' ? 'stopped' : t.status === 'failed' || t.status === 'limit_reached' || t.status === 'interrupted' ? 'error' : 'done'
     usageData.track(
@@ -4464,7 +4490,7 @@ const api: Handlers = {
     return buildRealtimeConfigView(settings().realtime, realtimeKeyMap(), existing?.id)
   },
 
-  realtimeConfigure: async ({ enabled, provider, apiKey, clearKey, idleTimeoutSec, providerSettings }, ctx) => {
+  realtimeConfigure: async ({ useTuca, enabled, provider, apiKey, clearKey, idleTimeoutSec, providerSettings }, ctx) => {
     const current = settings().realtime ?? {}
     const nextProvider: RealtimeProviderId =
       provider && isRealtimeProvider(provider)
@@ -4490,6 +4516,7 @@ const api: Handlers = {
 
     const next: RealtimeSettings = {
       ...current,
+      ...(useTuca !== undefined ? { useTuca } : {}),
       ...(enabled !== undefined ? { enabled } : {}),
       provider: nextProvider,
       ...(idleTimeoutSec !== undefined ? { idleTimeoutSec: resolveIdleTimeoutSec(idleTimeoutSec) } : {}),
@@ -4521,6 +4548,7 @@ const api: Handlers = {
   realtimeStart: async ({ conversationId } = {}, ctx) => {
     const s = settings()
     const cfg = s.realtime ?? {}
+    const useTuca = cfg.useTuca === true
     const providerId: RealtimeProviderId =
       cfg.provider && isRealtimeProvider(cfg.provider) ? cfg.provider : DEFAULT_REALTIME_PROVIDER
     const provider = getRealtimeProvider(providerId)
@@ -4589,7 +4617,7 @@ const api: Handlers = {
     }
 
     const all = db.messages()
-    const history = all.filter((m) => m.conversationId === convId)
+    const history = all.filter((m) => m.conversationId === convId && people.visibleAt(ctx.person, m))
     // The requests sent by voice lately, wherever they went, and how each stands now: a new call had only
     // the spoken lines (replies in threads left out), so it went on saying it was waiting on answered ones.
     // Those are the messages a call posted through send_message: the person's, marked via voice (in
@@ -4599,7 +4627,7 @@ const api: Handlers = {
     const requests: VoiceRequest[] = []
     for (const m of all) {
       if (m.author.kind !== 'person' || m.author.id !== ctx.person.id || m.voiceSessionId || !m.via || !viaVoice.has(m.via)) continue
-      if (m.at < now - VOICE_REQUESTS_MS) continue
+      if (m.at < now - VOICE_REQUESTS_MS || (useTuca && m.voiceRelayFrom !== convId)) continue
       const c = db.conversation(m.conversationId)
       if (!c || c.archived || people.conversationError(ctx.person, c.id)) continue
       const dmAgent = c.kind === 'dm' ? visibleAgents.find((a) => a.id === c.name) : undefined
@@ -4612,6 +4640,7 @@ const api: Handlers = {
           ...(a ? { agentId: a.id, agentName: a.name } : {}),
           at: m.at,
           text: m.text,
+          ...(m.voiceRelayFrom ? { relay: true as const } : {}),
           ...requestState(m, a?.id, all)
         })
       }
@@ -4619,8 +4648,10 @@ const api: Handlers = {
     const recentRequests = requests.sort((a, b) => a.at - b.at).slice(-6)
     // Still open: the call waits on these as on its own. One nobody took in a while is only reported.
     const openRequests = recentRequests
-      .filter((r) => r.state === 'working' || (r.state === 'not_started' && now - r.at < 10 * 60_000))
-      .map(({ messageId, conversationId, targetName, agentId, agentName, at }) => ({ messageId, conversationId, targetName, ...(agentId ? { agentId } : {}), ...(agentName ? { agentName } : {}), at }))
+      .filter((r) => r.state === 'working' ||
+        (r.state === 'not_started' && now - r.at < 10 * 60_000) ||
+        (r.relay && r.state === 'needs_you' && db.job(r.messageId)?.state === 'running'))
+      .map(({ state: _state, text: _text, reply: _reply, ...request }) => request)
     // What the agents here and on the open requests are on as the call starts: asked what one was doing, a call
     // answered from a line said minutes before.
     const onRequests = openRequests.flatMap((r) => (r.agentId ? [r.agentId] : []))
@@ -4628,7 +4659,15 @@ const api: Handlers = {
       { agents: visibleAgents, messages: all, conversation: (id) => db.conversation(id, ctx.person.id), message: (id) => db.message(id), canSee: (id) => !people.conversationError(ctx.person, id) },
       [...new Set([...contextAgents.map((a) => a.id), ...onRequests])]
     )
+    // Speech may name anyone the person can see, even inside a DM with a different agent.
+    const vocabulary = [...new Set([
+      'Tucano', L('core.realtime.voiceName'), 'Tuca',
+      ...visibleAgents.filter((a) => !a.archived).flatMap((a) => [a.name, `@${a.handle}`]),
+      ...db.conversations().filter((c) => c.kind === 'channel' && !c.archived && c.name !== REALTIME_CONVERSATION_NAME && !people.conversationError(ctx.person, c.id)).map((c) => `#${c.name}`)
+    ])].slice(0, 100)
     const built = buildRealtimeContext({
+      useTuca,
+      vocabulary,
       agents: contextAgents,
       messages: history,
       language: s.language,
@@ -4662,12 +4701,17 @@ const api: Handlers = {
       idleTimeoutSec: resolveIdleTimeoutSec(cfg.idleTimeoutSec),
       conversationId: convId,
       systemPrompt: built.systemPrompt,
+      vocabulary,
       recentTurns: built.recentTurns,
-      tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema),
+      tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema, useTuca),
       compressionTokens: resolvedCtx.compressionTokens,
       ...(/^[a-z]{2}$/.test(s.language ?? '') ? { language: s.language } : {})
     })
-    return { ...session, openRequests }
+    const sessionId = randomUUID()
+    for (const [id, call] of voiceCalls) if (now - call.touchedAt >= VOICE_CALL_EXPIRY_MS) voiceCalls.delete(id)
+    const requestsInCall = openRequests.filter((r) => r.relay && db.message(r.messageId)?.voiceRelayFrom === convId)
+    voiceCalls.set(sessionId, { personId: ctx.person.id, conversationId: convId, useTuca, touchedAt: now, turns: [], requests: new Set(requestsInCall.map((r) => r.messageId)) })
+    return { ...session, openRequests, sessionId }
   },
 
   realtimeRecordTurn: ({ conversationId, role, text, sessionId, at }, ctx) => {
@@ -4690,8 +4734,23 @@ const api: Handlers = {
       ...(cleanSession ? { voiceSessionId: cleanSession } : {})
     }
     db.saveMessage(msg)
+    const call = cleanSession ? voiceCalls.get(cleanSession) : undefined
+    if (call && call.personId === ctx.person.id && call.conversationId === conversationId) {
+      call.touchedAt = Date.now()
+      if (call.useTuca && role === 'user') call.turns.push(id)
+    }
     emit({ type: 'message', message: msg })
     return { id }
+  },
+
+  realtimeFinish: ({ conversationId, sessionId }, ctx) => {
+    reach(ctx, conversationId)
+    const call = voiceCalls.get(sessionId)
+    if (!call || call.personId !== ctx.person.id || call.conversationId !== conversationId) return
+    const last = db.finishVoiceSession(conversationId, sessionId, Date.now())
+    voiceCalls.delete(sessionId)
+    // Only the transcript's metadata changed. It counts as no new message or notification.
+    if (last) hub.emit({ type: 'message', message: last })
   },
 
   realtimeCallTool: async (p, ctx) => {
@@ -5737,10 +5796,71 @@ function bg(p: Promise<unknown>, what: string): void {
 // The last line of defense, for one that slipped through: logged, the core goes on.
 process.on('unhandledRejection', (e) => console.error('[core] unhandled rejection', e))
 
-// One tool of a live voice call, as the person on it. Each call is in the server's log by name and outcome,
-// never what was said: nothing else of a call's turns is kept, and a call that went wrong left no trace.
-async function voiceTool({ conversationId, name, args }: Params<'realtimeCallTool'>, ctx: Ctx): Promise<RealtimeToolResult> {
+// Use the stored turns of this call. The model chooses when to forward them, but it cannot rewrite them.
+function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolResult {
+  if (settings().paused) return { ok: false, error: L('core.runs.agentsArePausedNoOneAnswers') }
+  const transcript = call.turns.flatMap((id) => {
+    const line = db.message(id)
+    return line && people.visibleAt(ctx.person, line) ? [line] : []
+  })
+  const text = transcript.map((line) => line.text).join('\n\n')
+  const lastTurn = transcript.at(-1)
+  if (!lastTurn || !text) return { ok: false, error: L('core.realtime.noRelayTranscript') }
+
+  const questions = answer ? db.openQuestions().filter((q) => {
+    if (q.confirm === 'pending' || !people.canAnswer(ctx.person, q) || people.conversationError(ctx.person, q.conversationId)) return false
+    const reply = db.message(q.id)
+    return reply?.run?.status === 'waiting_input' && reply.run.job && call.requests.has(reply.run.job)
+  }) : []
+  const asked = questions.length === 1 ? questions[0] : undefined
+  if (answer && !asked) return { ok: false, error: L('core.realtime.noRelayQuestion') }
+
+  const existing = asked ? db.agent(asked.agentId) : db.agents().find((a) => a.kind === 'tuca')
+  if (existing && (existing.kind !== 'tuca' || existing.archived || !agentsFor(db, ctx.person, [existing]).length)) {
+    return { ok: false, error: L('core.realtime.relayUnavailable') }
+  }
+  const tuca = asked ? { agentId: asked.agentId, conversationId: asked.conversationId } : ensureTuca(undefined, false, ctx.person.id)
+  reach(ctx, tuca.conversationId)
+  const who = db.agent(tuca.agentId)
+  if (!who) return { ok: false, error: L('core.realtime.relayUnavailable') }
+
+  const id = randomUUID()
+  call.turns = []
+  if (!asked) call.requests.add(id)
+  bg(runner.send(tuca.conversationId, text, [], asked?.threadId, ctx.person.id, {
+    id,
+    via: L('core.realtime.viaVoice'),
+    voiceRelayFrom: call.conversationId,
+    ...(asked ? { answers: asked.id } : {})
+  }), 'realtimeRelayToTuca')
+  // The request is written before the runner starts its turn. Update the transcript without
+  // recording another chat activity, so the same shortcut is available after the call.
+  if (!asked && db.messageConversation(id) === tuca.conversationId) {
+    const voiceRequest = { conversationId: tuca.conversationId, messageId: id }
+    db.setVoiceRequest(lastTurn.id, voiceRequest)
+    hub.emit({ type: 'message', message: { ...lastTurn, voiceRequest } })
+  }
+  return {
+    ok: true,
+    output: {
+      status: 'dispatched',
+      target: who.name,
+      spoken: L(asked ? 'core.realtime.relayAnswerSent' : 'core.realtime.relayRequestSent')
+    },
+    // This call already waits for that job while Tuca is asking a follow-up.
+    ...(asked ? {} : { dispatched: [{ messageId: id, conversationId: tuca.conversationId, targetName: who.name, agentId: who.id, agentName: who.name, relay: true }] })
+  }
+}
+
+// Tools run as the person on the call. Only the tool name and outcome go in the log.
+async function voiceTool({ conversationId, name, args, sessionId }: Params<'realtimeCallTool'>, ctx: Ctx): Promise<RealtimeToolResult> {
     reach(ctx, conversationId)
+    const call = sessionId ? voiceCalls.get(sessionId) : undefined
+    if (sessionId && (!call || call.personId !== ctx.person.id || call.conversationId !== conversationId)) {
+      return { ok: false, error: L('core.realtime.callExpired') }
+    }
+    if (call) call.touchedAt = Date.now()
+    const useTuca = call?.useTuca ?? (settings().realtime?.useTuca === true)
     const visibleAgents = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived && a.kind !== 'tuca')
     const visibleConvs = db.conversations().filter((c) => !c.archived && !people.conversationError(ctx.person, c.id))
     const norm = (v: string): string => v.trim().toLowerCase().replace(/^[@#]/, '')
@@ -5774,6 +5894,8 @@ async function voiceTool({ conversationId, name, args }: Params<'realtimeCallToo
     }
 
     try {
+      if (name === 'relay_to_tuca' && call?.useTuca) return relayToTuca(call, args['answer'] === true, ctx)
+      if (useTuca && name !== 'agent_activity') return { ok: false, error: L('core.realtime.toolUnavailable') }
       // Reading and answering go through the MCP's own tools, as the person, in their short form for a call:
       // two versions of the same rules had left the call's behind (no questions, no cards, threads cut).
       if ((VOICE_MCP_TOOLS as readonly string[]).includes(name)) {

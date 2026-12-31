@@ -9,7 +9,7 @@ const state = {
   },
   conversations: [{ id: 'c-geral', kind: 'channel' as const, name: 'geral', members: [] }],
   agents: [],
-  messages: []
+  messages: {} as Record<string, Message[]>
 }
 
 vi.mock('../src/renderer/src/store', () => ({
@@ -36,6 +36,7 @@ import type { Message } from '../src/shared/types'
 describe('VoiceConversation UI', () => {
   afterEach(() => {
     setLang('en')
+    state.messages = {}
     state.settings = {
       realtime: { enabled: false, provider: 'gemini' },
       realtimeKeys: { gemini: false }
@@ -111,6 +112,26 @@ describe('VoiceConversation UI', () => {
     expect(expandedEn).toContain('Voice conversation with Echo')
     expect(expandedEn).toContain('2 turns')
     expect(expandedEn).toContain('Echo')
+  })
+
+  it('keeps one block at the bottom while live and then uses the saved end in the timeline', () => {
+    const turn = (id: string, at: number, voiceSessionId: string): Message =>
+      ({ id, at, conversationId: 'c-geral', author: { kind: 'voice' }, text: id, voiceSessionId })
+    const written = (id: string, at: number): Message =>
+      ({ id, at, conversationId: 'c-geral', author: { kind: 'person', id: 'p1' }, text: id })
+    const first = turn('first', 1, 'call')
+    const during = written('during', 2)
+    const last = turn('last', 3, 'call')
+    const afterLastTurn = written('after-last-turn', 4)
+    const nextCall = turn('next', 6, 'next-call')
+    const rows = (input: Message[], active?: string) => shownMessages(input, [], undefined, active).map(
+      (row) => row.kind === 'voice-session' ? row.messages.map((m) => m.id) : row.kind === 'message' ? row.message.id : row.key
+    )
+    expect(rows([first, during, last, afterLastTurn], 'call')).toEqual(['during', 'after-last-turn', ['first', 'last']])
+    expect(rows([first, during, { ...last, voiceSessionEndedAt: 5 }, afterLastTurn, nextCall])).toEqual(
+      ['during', 'after-last-turn', ['first', 'last'], ['next']]
+    )
+    expect(rows([first, during, last, afterLastTurn])).toEqual(['during', ['first', 'last'], 'after-last-turn'])
   })
 
   it('closes the live lines when Gemini finalizes both sides at turnComplete, without duplicating them', () => {
@@ -230,6 +251,32 @@ describe('VoiceConversation UI', () => {
       expect(typing).toContain('Escreva ou cole um link pro Eco')
       expect(typing).toContain('Pausado enquanto você digita')
       expect(typing).toContain('voice-callbar__mic is-type')
+    })
+
+    it('keeps the delegated work visible while the call listens', () => {
+      setLang('pt')
+      call({ waits: [{ name: 'Edu', since: Date.now() - 300_000, background: true }] })
+      const html = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(html).toContain('voice-glow is-listen')
+      expect(html).toContain('Ouvindo')
+      expect(html).toContain('Edu · pedido em andamento')
+      expect(html).not.toContain('Aguardando')
+    })
+
+    it('shows the current call’s Tuca request on the bar and keeps it in the saved transcript', () => {
+      setLang('pt')
+      const turn: Message = {
+        id: 'v1', conversationId: 'c-geral', author: { kind: 'person', id: 'p1' },
+        text: 'Confira o horário', at: 1, voiceSessionId: 'vs-1',
+        voiceRequest: { conversationId: 'tuca-dm', messageId: 'request-1' }
+      }
+      state.messages = { 'c-geral': [turn] }
+      call({ sessionId: 'other-call' })
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).not.toContain('Ver pedido na Tuca')
+      call()
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('Ver pedido na Tuca')
+      clearCall()
+      expect(renderToStaticMarkup(<VoiceSessionBlock messages={[turn]} focus={turn.id} />)).toContain('Ver pedido na Tuca')
     })
 
     it('keeps a failure on the bar with the way to settings', () => {

@@ -198,6 +198,42 @@ describe('OpenAI call over WebRTC', () => {
     s.t.disconnect()
   })
 
+  it('waits for the final transcript before forwarding a tool call to Tuca', async () => {
+    const s = setup()
+    await open(s)
+    s.ch.server({ type: 'input_audio_buffer.committed', item_id: 'u1' })
+    s.ch.server({ type: 'response.function_call_arguments.done', call_id: 'relay', name: 'relay_to_tuca' })
+    expect(s.events.some((e) => e.type === 'tool_call')).toBe(false)
+    s.ch.server({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'O Orion subiu às 7h42.' })
+    expect(s.events.slice(-2)).toEqual([
+      { type: 'transcript', role: 'user', text: 'O Orion subiu às 7h42.', final: true },
+      { type: 'tool_call', callId: 'relay', name: 'relay_to_tuca', args: {} }
+    ])
+    s.t.disconnect()
+  })
+
+  it('rejects a pending relay when the transcript fails', async () => {
+    const s = setup()
+    await open(s)
+    s.ch.server({ type: 'input_audio_buffer.committed', item_id: 'u1' })
+    s.ch.server({ type: 'response.function_call_arguments.done', call_id: 'relay', name: 'relay_to_tuca' })
+    s.ch.server({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'u1' })
+    expect(s.events.some((e) => e.type === 'tool_call')).toBe(false)
+    expect(s.ch.sent).toContainEqual(expect.objectContaining({
+      item: expect.objectContaining({ type: 'function_call_output', call_id: 'relay', output: expect.stringContaining('error') })
+    }))
+    s.t.disconnect()
+  })
+
+  it('drops a pending Tuca handoff when the call hangs up', async () => {
+    const s = setup()
+    await open(s)
+    s.ch.server({ type: 'input_audio_buffer.committed', item_id: 'u1' })
+    s.ch.server({ type: 'response.function_call_arguments.done', call_id: 'relay', name: 'relay_to_tuca' })
+    s.t.disconnect()
+    expect(s.events.some((e) => e.type === 'tool_call')).toBe(false)
+  })
+
   it('speaks, is interrupted, and listens again, as the screen shows it', async () => {
     const s = setup()
     await open(s)

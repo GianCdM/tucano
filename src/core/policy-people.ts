@@ -135,6 +135,7 @@ export const NEEDS: Record<Method, Need> = {
   realtimeStatus: 'anyone',
   realtimeStart: 'anyone',
   realtimeRecordTurn: 'anyone',
+  realtimeFinish: 'anyone',
   realtimeCallTool: 'anyone',
   editSummary: 'anyone',
   summarizeNow: 'anyone',

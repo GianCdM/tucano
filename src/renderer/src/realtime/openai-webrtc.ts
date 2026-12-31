@@ -19,6 +19,7 @@ const DISCONNECTED_MS = 8_000
 // The person's line is transcribed apart from the reply and often lands after Eco starts: Eco's line waits
 // for it, up to this long, so the screen and the saved call keep who spoke first.
 const HOLD_REPLY_MS = 2_000
+const HOLD_RELAY_MS = 8_000
 
 export interface WebRtcDeps {
   fetch: (input: string, init?: RequestInit) => Promise<Response>
@@ -90,7 +91,8 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   private heard = new Map<string, string>() // the person's line so far, by item
   private said = new Map<string, string>() // Eco's line so far, by item
   private unheard = new Set<string>() // the person's items still being transcribed
-  private held: RealtimeEvent[] = [] // Eco's lines waiting for those
+  private held: RealtimeEvent[] = [] // Eco's lines and Tuca handoffs waiting for transcriptions
+  private transcriptFailed = false
   private holdTimer: ReturnType<typeof setTimeout> | null = null
   private onEvent: ((e: RealtimeEvent) => void) | null = null
 
@@ -247,7 +249,10 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
         this.resetIdleTimer()
         return
       case 'input_audio_buffer.committed':
-        if (ev.item_id) this.unheard.add(ev.item_id)
+        if (ev.item_id) {
+          if (!this.unheard.size) this.transcriptFailed = false
+          this.unheard.add(ev.item_id)
+        }
         return
       case 'output_audio_buffer.started':
         this.resetIdleTimer()
@@ -269,7 +274,10 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
         this.finish('user', this.heard, ev.item_id, ev.transcript)
         return
       case 'conversation.item.input_audio_transcription.failed':
-        this.finish('user', this.heard, ev.item_id, undefined)
+        this.transcriptFailed = true
+        this.heard.delete(ev.item_id ?? '')
+        this.unheard.delete(ev.item_id ?? '')
+        if (!this.unheard.size) this.releaseHeld()
         return
       case 'response.output_audio_transcript.delta':
         this.line('assistant', this.said, ev.item_id, ev.delta)
@@ -301,7 +309,9 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
           // a call with arguments that don't parse runs with none; the tool says what's missing
         }
         this.openCalls.add(ev.call_id)
-        this.onEvent?.({ type: 'tool_call', callId: ev.call_id, name: ev.name, args })
+        const call: RealtimeEvent = { type: 'tool_call', callId: ev.call_id, name: ev.name, args }
+        if (ev.name === 'relay_to_tuca' && this.unheard.size > 0) this.hold(call, HOLD_RELAY_MS)
+        else this.deliver(call)
         return
       }
       case 'error':
@@ -338,6 +348,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     const text = transcript ?? lines.get(key) ?? ''
     lines.delete(key)
     if (text.trim()) this.emitLine({ type: 'transcript', role, text, final: true })
+    else if (role === 'user') this.transcriptFailed = true
     if (role === 'user' && this.unheard.delete(key) && this.unheard.size === 0) this.releaseHeld()
   }
 
@@ -346,11 +357,29 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
       this.onEvent?.(e)
       return
     }
-    this.held.push(e)
-    this.holdTimer ??= setTimeout(() => {
-      this.unheard.clear() // a transcript that never came
+    this.hold(e, HOLD_REPLY_MS)
+  }
+
+  private hold(event: RealtimeEvent, delay: number): void {
+    this.held.push(event)
+    if (this.holdTimer && delay === HOLD_REPLY_MS) return
+    if (this.holdTimer) clearTimeout(this.holdTimer)
+    this.holdTimer = setTimeout(() => {
+      this.transcriptFailed = true
+      this.unheard.clear()
       this.releaseHeld()
-    }, HOLD_REPLY_MS)
+    }, delay)
+  }
+
+  private deliver(event: RealtimeEvent): void {
+    if (event.type === 'tool_call' && event.name === 'relay_to_tuca') {
+      if (this.closed) return
+      if (this.transcriptFailed) {
+        this.sendToolResult(event.callId, { error: L('ui.voiceConversation.noRelayTranscript') })
+        return
+      }
+    }
+    this.onEvent?.(event)
   }
 
   private releaseHeld(): void {
@@ -358,7 +387,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     this.holdTimer = null
     const held = this.held
     this.held = []
-    for (const e of held) this.onEvent?.(e)
+    for (const e of held) this.deliver(e)
   }
 
   private lost(): void {
@@ -418,8 +447,9 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   }
 
   // quiet: added to what Eco knows with no reply asked for, so it says nothing, and the silence goes on counting.
-  injectNote(text: string, opts?: { quiet?: boolean }): void {
+  injectNote(text: string, opts?: { quiet?: boolean; userInput?: boolean }): void {
     if (this.closed) return
+    if (opts?.userInput && !this.unheard.size) this.transcriptFailed = false
     this.send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })
     if (opts?.quiet) return
     this.resetIdleTimer()
@@ -466,7 +496,8 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
 
   disconnect(reason = 'user'): void {
     if (this.closed) return
-    this.releaseHeld() // Eco's last lines, before the call closes
+    this.held = this.held.filter((event) => event.type !== 'tool_call')
+    this.releaseHeld() // Keep Eco's last lines without forwarding a request after hang-up.
     this.cleanup()
     this.onEvent?.({ type: 'state', state: 'closed', reason })
   }

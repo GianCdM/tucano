@@ -12,8 +12,9 @@ export interface CallLine {
 }
 
 export interface CallWait {
-  name: string // who is being waited on
+  name: string // who is working on the request
   since: number
+  background?: boolean
 }
 
 export interface CallView {
@@ -94,6 +95,6 @@ export function callPhase(view: CallView | undefined): CallPhase {
   const last = view.items.at(-1)
   if (last?.role === 'user' && last.final) return 'think'
   if (last?.role === 'user' && !last.final) return 'listen'
-  if (view.waits.length > 0) return 'wait'
+  if (view.waits.some((p) => !p.background)) return 'wait'
   return 'listen'
 }

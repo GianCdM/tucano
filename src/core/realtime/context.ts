@@ -9,6 +9,8 @@ export interface BuildRealtimeContextInput {
   agents: readonly Agent[]
   messages: readonly Message[]
   language: Lang
+  useTuca?: boolean
+  vocabulary?: readonly string[]
   personName?: string
   personAbout?: string
   activePlace?: string
@@ -135,12 +137,13 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       ? L('core.realtime.activePlace', { place: oneLine(input.activePlace, 160) })
       : ''
     return [
-      L('core.realtime.systemPromptBase'),
+      L(input.useTuca ? 'core.realtime.relayPrompt' : 'core.realtime.systemPromptBase'),
       [who, about].filter(Boolean).join(' '),
       where,
-      L(input.inChannel ? 'core.realtime.channelAgentsHeader' : 'core.realtime.teamHeader'),
-      team,
-      input.describe ? placeHistory(input.messages, input.describe, input.recentTurns, Math.floor(input.maxHistoryChars / 2), input.now ?? Date.now()) : '',
+      input.vocabulary?.length ? L('core.realtime.vocabulary', { terms: input.vocabulary.join(', ') }) : '',
+      input.useTuca ? '' : L(input.inChannel ? 'core.realtime.channelAgentsHeader' : 'core.realtime.teamHeader'),
+      input.useTuca ? '' : team,
+      !input.useTuca && input.describe ? placeHistory(input.messages, input.describe, input.recentTurns, Math.floor(input.maxHistoryChars / 2), input.now ?? Date.now()) : '',
       formatRequests(input.requests ?? [], input.now ?? Date.now()),
       input.personName?.trim() ? L('core.realtime.onCall', { name: input.personName.trim() }) : L('core.realtime.onCallSomeone'),
       formatActivity(input.activity ?? [], input.now ?? Date.now())
@@ -171,14 +174,16 @@ export function requestState(
   messages: readonly Message[]
 ): { state: VoiceRequestState; reply?: string } {
   const reply = messages
-    .filter((m) => m.author.kind === 'agent' && (!agentId || m.author.id === agentId) && (m.run?.replyTo === request.id || m.threadId === request.id))
+    .filter((m) => m.author.kind === 'agent' && (!agentId || m.author.id === agentId) && (m.run?.replyTo === request.id || m.run?.job === request.id || m.threadId === request.id))
     .at(-1)
   if (!reply) return { state: 'not_started' }
   const status = reply.run?.status ?? 'done'
   if (status === 'working' || status === 'paused') return { state: 'working' }
   if (status === 'waiting_input' || status === 'waiting_approval') return { state: 'needs_you', reply: reply.text }
   if (status !== 'done') return { state: 'failed', reply: reply.run?.error || reply.text }
-  return reply.text.trim() ? { state: 'answered', reply: reply.text } : { state: 'not_started' }
+  if (request.voiceRelayFrom && !reply.run?.voiceFinal) return { state: 'working' }
+  const text = request.voiceRelayFrom ? reply.run?.spoken || reply.text : reply.text
+  return text.trim() ? { state: 'answered', reply: text } : { state: 'not_started' }
 }
 
 const agoText = (ms: number): string => {

@@ -549,16 +549,18 @@ const rowKey = (row: Shown): string => (row.kind === 'message' ? row.message.id 
 type MessageListProps = { rootId?: string; threadId?: string; messages: Message[]; replies?: Map<string, Message[]>; older?: boolean; conversationId: string; empty?: boolean; focus?: string; focusKey?: number; lead?: ReactNode }
 
 export function MessageList(props: MessageListProps): ReactNode {
-  return <ConversationRows key={props.conversationId} {...props} />
+  const key = props.threadId ? 't:' + props.conversationId + ':' + props.threadId : 'c:' + props.conversationId
+  return <ConversationRows key={key} listKey={key} {...props} />
 }
 
-function ConversationRows({ rootId, threadId, messages: all, replies, older, conversationId, empty, focus, focusKey, lead }: MessageListProps): ReactNode {
+function ConversationRows({ rootId, listKey, messages: all, replies, older, conversationId, empty, focus, focusKey, lead }: MessageListProps & { listKey: string }): ReactNode {
   // An answer sent from a decisions card shows on the card, not again as a message (Decisions.asShown).
   const everything = useStore((s) => messagesIn(s, conversationId)) // a list: the store compares a Map as always equal
   const messages = useMemo(() => asShown(all, cardAnswers(everything)), [all, everything])
   // A routine's message rides on its reply, and its runs with nothing new fold into one line (routine-runs.ts).
   const routines = useStore((s) => s.routines)
-  const whole = useMemo(() => shownMessages(messages, routines, replies ? (mid) => !!replies.get(mid)?.length : undefined), [messages, routines, replies])
+  const activeSessionId = useCall((c) => c?.conversationId === conversationId && c.view?.state !== 'closed' ? c.view?.sessionId : undefined)
+  const whole = useMemo(() => shownMessages(messages, routines, replies ? (mid) => !!replies.get(mid)?.length : undefined, activeSessionId), [messages, routines, replies, activeSessionId])
   // In a thread, what the agents asked of each other and did about it is one line (backstage.ts).
   const leveRows = useStore(isLeve) // Leve draws its own replies: nothing folds there
   const delegations = useStore((s) => (rootId && !leveRows ? s.delegations : NO_DELEGATIONS))
@@ -604,15 +606,13 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
     return !!c && canEditChannel(s, c)
   })
   const calledOnly = useStore((s) => mentionsOnly(s) && s.conversations.find((x) => x.id === conversationId)?.kind === 'channel')
-  // The list's identity is stable across navigation, including a thread shown in the Leve panel.
-  const listKey = threadId ? 't:' + conversationId + ':' + threadId : 'c:' + conversationId
   const savedTop = useStore((s) => s.scrolls[listKey])
   const seenUntil = useStore((s) => s.seenUntil[listKey])
   const ref = useRef<HTMLDivElement>(null)
   const readingKey = rootId ? 'thread/' + rootId : 'chat/' + conversationId
   const [saved] = useState(() => !focus && (!lead || rootId) ? readingPosition(readingKey) : undefined)
   const stick = useRef(!saved && savedTop === undefined)
-  const top = useRef(0)
+  const opened = useRef(false)
   const lastAt = useRef<number | undefined>(undefined)
   const [newBelow, setNewBelow] = useState(0)
   const restored = useRef(false)
@@ -672,10 +672,12 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
 
   useLayoutEffect(() => {
     const el = ref.current
-    if (savedTop !== undefined && !saved && el && !focus) {
+    if (!el || opened.current) return
+    opened.current = true
+    // After opening, the captured position belongs to the reader, even when replies stream in.
+    if (savedTop !== undefined && !saved && !focus) {
       stick.current = false
       el.scrollTop = savedTop
-      top.current = savedTop
       if (seenUntil !== undefined) setNewBelow(messages.reduce((n, m) => (m.at > seenUntil ? n + 1 : n), 0))
     }
   }, [savedTop, saved, focus, seenUntil, messages])
@@ -685,7 +687,11 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
     if (!saved || !el || restored.current || focus) return
     const row = el.querySelector<HTMLElement>(`:scope > [data-id="${CSS.escape(saved.id)}"]`)
     if (!row) {
-      if (!older && !rootId) el.scrollTop = el.scrollHeight
+      if (!older && !rootId) {
+        restored.current = true
+        stick.current = true
+        el.scrollTop = el.scrollHeight
+      }
       return
     }
     restored.current = true
@@ -709,7 +715,7 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
   useLayoutEffect(
     () => () => {
       const el = ref.current
-      if (el && !stick.current) rememberScroll(listKey, el.scrollTop)
+      if (el) rememberScroll(listKey, stick.current ? undefined : el.scrollTop)
     },
     [listKey]
   )
@@ -719,11 +725,8 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
   const last = messages.at(-1)
   useLayoutEffect(() => {
     const el = ref.current
-    if (el && stick.current) {
-      el.scrollTop = el.scrollHeight
-      top.current = el.scrollTop
-    }
-  }, [last, messages.length])
+    if (el && stick.current && !focus) el.scrollTop = el.scrollHeight
+  }, [focus, last, lead, messages.length, activeSessionId])
   useLayoutEffect(() => {
     const at = last?.at
     const previous = lastAt.current
@@ -737,6 +740,7 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
     const watch = new ResizeObserver(() => {
       if (stick.current) el.scrollTop = el.scrollHeight
     })
+    watch.observe(el)
     for (const row of el.children) watch.observe(row)
     return () => watch.disconnect()
   }, [shown, windowed.from, windowed.to, lead, replies, loading])
@@ -776,20 +780,6 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
     tried.current = { first, oldest }
     more(el)
   })
-
-  // A thread opens at its latest message, like Slack: the message that started it is a scroll up.
-  // Once more on the next frame, for what lays out a little late (code blocks, images).
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!lead || !el || focus || saved) return
-    stick.current = true
-    el.scrollTop = el.scrollHeight
-    const frame = requestAnimationFrame(() => {
-      if (stick.current) el.scrollTop = el.scrollHeight
-    })
-    return () => cancelAnimationFrame(frame)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   if (messages.length === 0 && empty && !lead) {
     return (
@@ -841,7 +831,6 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
         const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
         const atEnd = fromBottom < 60
         stick.current = atEnd
-        top.current = el.scrollTop
         if (atEnd) {
           if (last?.at) markSeen(listKey, last.at)
           setNewBelow(0)

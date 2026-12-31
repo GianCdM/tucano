@@ -1331,7 +1331,7 @@ export const voiceRemoveModel = (model: VoiceModelId): Promise<void> => call('vo
 export const transcribe = async (id: string, audio: string): Promise<string> => (await call('transcribe', { id, audio })).text
 export const cancelTranscribe = (id: string): Promise<void> => call('cancelTranscribe', { id })
 export const realtimeStatus = (): Promise<RealtimeConfigView> => call('realtimeStatus')
-export const realtimeConfigure = (p: { enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView> =>
+export const realtimeConfigure = (p: { useTuca?: boolean; enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView> =>
   call('realtimeConfigure', p)
 export const realtimeOptions = (provider: RealtimeProviderId): Promise<RealtimeOptions> => call('realtimeOptions', { provider })
 export const realtimeStart = (conversationId?: string): Promise<RealtimeSessionGrant> =>
@@ -1350,11 +1350,14 @@ export const realtimeRecordTurn = (
     ...(sessionId ? { sessionId } : {}),
     ...(at !== undefined ? { at } : {})
   })
+export const realtimeFinish = (conversationId: string, sessionId: string): Promise<void> =>
+  call('realtimeFinish', { conversationId, sessionId })
 export const realtimeCallTool = (
   conversationId: string,
   name: string,
-  args: Record<string, unknown>
-): Promise<RealtimeToolResult> => call('realtimeCallTool', { conversationId, name, args })
+  args: Record<string, unknown>,
+  sessionId?: string
+): Promise<RealtimeToolResult> => call('realtimeCallTool', { conversationId, name, args, ...(sessionId ? { sessionId } : {}) })
 // On a server, the sign-in runs in its own terminal and shows here (LoginTerminal.tsx): screen comes
 // back, and the window opens. Elsewhere, a terminal of the computer's opens, as before.
 export const loginEngine = async (engine: keyof Settings['engines']): Promise<{ opened: boolean; command: string }> => {
@@ -1734,8 +1737,14 @@ export const seeThread = (rootId: string): void =>
   })
 // Where a message list's scroll was, and the last message it had seen at the end: both live
 // for the app's open session only, so a return lands where it was and counts what came after.
-export const rememberScroll = (key: string, top: number): void =>
-  set((s) => (s.scrolls[key] === top ? s : { ...s, scrolls: { ...s.scrolls, [key]: top } }))
+export const rememberScroll = (key: string, top: number | undefined): void =>
+  set((s) => {
+    if (s.scrolls[key] === top) return s
+    const scrolls = { ...s.scrolls }
+    if (top === undefined) delete scrolls[key]
+    else scrolls[key] = top
+    return { ...s, scrolls }
+  })
 export const markSeen = (key: string, at: number): void =>
   set((s) => (s.seenUntil[key] === at ? s : { ...s, seenUntil: { ...s.seenUntil, [key]: at } }))
 // `artifact`: an image an agent sent, which can be saved from there.

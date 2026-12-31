@@ -17,8 +17,15 @@ const VOICE_WORDS: Record<VoiceMcpTool, string> = {
 
 // `mcpSchema`: the MCP tool's input schema by name (McpDoor.toolsFor). Each provider's adapter turns it
 // into what its API takes (core/realtime/gemini.ts).
-export const buildRealtimeTools = (mcpSchema: (name: string) => Record<string, unknown> | undefined): RealtimeToolDecl[] => [
-  {
+export function buildRealtimeTools(mcpSchema: (name: string) => Record<string, unknown> | undefined, useTuca = false): RealtimeToolDecl[] {
+  const handoff: RealtimeToolDecl = useTuca ? {
+    name: 'relay_to_tuca',
+    description: L('core.realtime.tool.relay.description'),
+    parameters: {
+      type: 'object',
+      properties: { answer: { type: 'boolean', description: L('core.realtime.tool.relay.answer') } }
+    }
+  } : {
     name: 'send_message',
     description: L('core.realtime.tool.sendMessage.description'),
     parameters: {
@@ -30,22 +37,30 @@ export const buildRealtimeTools = (mcpSchema: (name: string) => Record<string, u
       },
       required: ['to', 'text']
     }
-  },
-  ...VOICE_MCP_TOOLS.map((name) => ({ name, description: L(VOICE_WORDS[name]), parameters: mcpSchema(name) ?? { type: 'object', properties: {} } })),
-  {
-    name: 'agent_activity',
-    description: L('core.realtime.tool.agentActivity.description'),
-    parameters: {
-      type: 'object',
-      properties: { agent: { type: 'string', description: L('core.realtime.tool.agentActivity.agent') } }
-    }
-  },
-  {
-    name: 'end_conversation',
-    description: L('core.realtime.tool.endConversation.description'),
-    parameters: {
-      type: 'object',
-      properties: { reason: { type: 'string', description: L('core.realtime.tool.endConversation.reason') } }
-    }
   }
-]
+  const reading = useTuca ? [] : VOICE_MCP_TOOLS.map((name) => ({
+    name,
+    description: L(VOICE_WORDS[name]),
+    parameters: mcpSchema(name) ?? { type: 'object', properties: {} }
+  }))
+  return [
+    handoff,
+    ...reading,
+    {
+      name: 'agent_activity',
+      description: L('core.realtime.tool.agentActivity.description'),
+      parameters: {
+        type: 'object',
+        properties: { agent: { type: 'string', description: L('core.realtime.tool.agentActivity.agent') } }
+      }
+    },
+    {
+      name: 'end_conversation',
+      description: L('core.realtime.tool.endConversation.description'),
+      parameters: {
+        type: 'object',
+        properties: { reason: { type: 'string', description: L('core.realtime.tool.endConversation.reason') } }
+      }
+    }
+  ]
+}
