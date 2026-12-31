@@ -11297,6 +11297,7 @@
   "ui.voiceConversation.reconnect": "Reconnect",
   "ui.voiceConversation.secondsOption": "{seconds} seconds",
   "ui.voiceConversation.sessionTitle": "Voice conversation with Echo",
+  "ui.voiceConversation.openTucaRequest": "View request in Tuca",
   "ui.voiceConversation.sessionTurnsMany": "{count} turns",
   "ui.voiceConversation.sessionTurnsOne": "1 turn",
   "ui.voiceConversation.settingsLead": "Talk live by voice with Echo using your own provider API key.",

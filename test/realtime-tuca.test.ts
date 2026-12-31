@@ -65,16 +65,16 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   expect(grant.tools.map((t) => t.name)).toEqual(['relay_to_tuca', 'agent_activity', 'end_conversation'])
   expect(grant.systemPrompt).not.toContain('send_message')
   const tool = (name: string, args = {}, call = sessionId) => client.call<RealtimeToolResult>('realtimeCallTool', { conversationId, name, args, sessionId: call })
-  const line = (text: string, role = 'user', call = sessionId) => client.call('realtimeRecordTurn', { conversationId, role, text, sessionId: call })
+  const line = (text: string, role = 'user', call = sessionId) => client.call<{ id: string }>('realtimeRecordTurn', { conversationId, role, text, sessionId: call })
 
   expect((await tool('read_conversation')).ok).toBe(false)
   expect((await tool('send_message')).ok).toBe(false)
   expect((await tool('relay_to_tuca')).ok).toBe(false)
   const other = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: source })
-  await line('Private to a separate call.', 'user', other.sessionId)
-  await line('Can you look at the number 7h42?')
-  await line('Eco’s paraphrase.', 'assistant')
-  await line('Keep the name Orion.')
+  const otherTurn = await line('Private to a separate call.', 'user', other.sessionId)
+  const firstTurn = await line('Can you look at the number 7h42?')
+  const echoTurn = await line('Eco’s paraphrase.', 'assistant')
+  const forwardedTurn = await line('Keep the name Orion.')
   const sent = await tool('relay_to_tuca', { text: 'The model rewrote this.' })
   expect(sent.ok).toBe(true)
   expect(sent.output).toMatchObject({ spoken: 'Enviei o pedido à Tuca.' })
@@ -92,6 +92,17 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   const parallel = await tool('relay_to_tuca', {}, other.sessionId)
   expect(parallel.ok).toBe(true)
   expect(parallel.output).toMatchObject({ spoken: 'I sent the request to Tuca.' })
+  const link = { conversationId: tuca.conversationId, messageId: sent.dispatched![0]!.messageId }
+  expect(client.events).toContainEqual(expect.objectContaining({
+    type: 'message',
+    message: expect.objectContaining({ id: forwardedTurn.id, voiceRequest: link })
+  }))
+  const saved = (await client.call<Snapshot>('snapshot')).messages
+  expect(saved.find((m) => m.id === forwardedTurn.id)?.voiceRequest).toEqual(link)
+  expect(saved.find((m) => m.id === otherTurn.id)?.voiceRequest?.messageId).toBe(parallel.dispatched![0]!.messageId)
+  for (const turn of [firstTurn, echoTurn]) {
+    expect(saved.find((m) => m.id === turn.id)?.voiceRequest).toBeUndefined()
+  }
   const replies = () => client.events.flatMap((e) => e.type === 'message' && e.message.run?.job === sent.dispatched?.[0]?.messageId ? [e.message] : [])
   await vi.waitFor(() => expect(replies().filter((m) => m.run?.voiceFinal).map((m) => ({ text: m.text, spoken: m.run?.spoken, error: m.run?.errorDetail }))).toEqual([{
     text: 'A resposta escrita contém todos os detalhes.',

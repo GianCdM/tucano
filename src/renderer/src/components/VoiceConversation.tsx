@@ -792,10 +792,25 @@ function phaseText(phase: CallPhase, view: CallView | undefined): { pill: string
   return { pill: L('ui.voiceConversation.stateListening'), live: L('ui.voiceCall.goAhead', { name }), caption: L('ui.voiceCall.speakWhenever') }
 }
 
+function TucaRequestButton({ request }: { request: NonNullable<Message['voiceRequest']> }): ReactNode {
+  return (
+    <button
+      type="button"
+      className="btn btn--ghost btn--sm"
+      onClick={() => navigate({ kind: 'conversation', id: request.conversationId, message: request.messageId })}
+    >
+      {L('ui.voiceConversation.openTucaRequest')}
+    </button>
+  )
+}
+
 // The composer of the call's conversation, as the call's controls: what is heard live over the mic,
 // silence and keyboard on the left, end on the right, and a glow rising from the bottom of the column.
 export function VoiceCallBar({ conversationId }: { conversationId: string }): ReactNode {
   const view = useCall((c) => c?.view)
+  const request = useStore((s) => view?.sessionId
+    ? s.messages[conversationId]?.findLast((m) => m.voiceSessionId === view.sessionId && m.voiceRequest)?.voiceRequest
+    : undefined)
   const where = useContextLabel(conversationId)
   const [draft, setDraft] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -903,6 +918,7 @@ export function VoiceCallBar({ conversationId }: { conversationId: string }): Re
             {L('ui.voiceCall.workInBackground', { name: new Intl.ListFormat(locale()).format(background) })}
           </div>
         )}
+        {request && <div className="voice-callbar__background"><TucaRequestButton request={request} /></div>}
         <div className="voice-callbar__ctrls">
           <div className="voice-callbar__left">
             <button
@@ -1067,6 +1083,7 @@ export function VoiceSessionBlock({
                   <span className="voice-session__time">{shortTime(m.at)}</span>
                 </div>
                 <p className="voice-session__text">{m.text}</p>
+                {m.voiceRequest && <TucaRequestButton request={m.voiceRequest} />}
               </div>
             )
           })}

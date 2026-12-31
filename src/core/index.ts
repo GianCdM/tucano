@@ -5789,11 +5789,13 @@ process.on('unhandledRejection', (e) => console.error('[core] unhandled rejectio
 // Use the stored turns of this call. The model chooses when to forward them, but it cannot rewrite them.
 function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolResult {
   if (settings().paused) return { ok: false, error: L('core.runs.agentsArePausedNoOneAnswers') }
-  const text = call.turns.flatMap((id) => {
+  const transcript = call.turns.flatMap((id) => {
     const line = db.message(id)
-    return line && people.visibleAt(ctx.person, line) ? [line.text] : []
-  }).join('\n\n')
-  if (!text) return { ok: false, error: L('core.realtime.noRelayTranscript') }
+    return line && people.visibleAt(ctx.person, line) ? [line] : []
+  })
+  const text = transcript.map((line) => line.text).join('\n\n')
+  const lastTurn = transcript.at(-1)
+  if (!lastTurn || !text) return { ok: false, error: L('core.realtime.noRelayTranscript') }
 
   const questions = answer ? db.openQuestions().filter((q) => {
     if (q.confirm === 'pending' || !people.canAnswer(ctx.person, q) || people.conversationError(ctx.person, q.conversationId)) return false
@@ -5821,6 +5823,13 @@ function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolRe
     voiceRelayFrom: call.conversationId,
     ...(asked ? { answers: asked.id } : {})
   }), 'realtimeRelayToTuca')
+  // The request is written before the runner starts its turn. Update the transcript without
+  // recording another chat activity, so the same shortcut is available after the call.
+  if (!asked && db.messageConversation(id) === tuca.conversationId) {
+    const voiceRequest = { conversationId: tuca.conversationId, messageId: id }
+    db.setVoiceRequest(lastTurn.id, voiceRequest)
+    hub.emit({ type: 'message', message: { ...lastTurn, voiceRequest } })
+  }
   return {
     ok: true,
     output: {

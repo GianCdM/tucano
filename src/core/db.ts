@@ -1031,6 +1031,7 @@ const COLUMNS: [string, string, string][] = [
   // Messages spoken during a live voice call (grouped in a collapsible block in the UI).
   ['messages', 'voice_session_id', 'TEXT'],
   ['messages', 'voice_relay_from', 'TEXT'],
+  ['messages', 'voice_request', 'TEXT'],
   // An agent's reserves after the first (Agent.moreReserves), as JSON: [{"modelId", "accountId"?}].
   ['agents', 'more_reserves', 'TEXT'],
   // An agent whose replies go one at a time (Agent.oneAtATime): 1; unset, as many as the app runs.
@@ -2222,8 +2223,13 @@ export class Db {
       ...(r['thread_archived_at'] ? { threadArchivedAt: Number(r['thread_archived_at']) } : {}),
       ...(r['voice_session_id'] ? { voiceSessionId: str(r['voice_session_id']) } : {}),
       ...(r['voice_relay_from'] ? { voiceRelayFrom: str(r['voice_relay_from']) } : {}),
+      ...(r['voice_request'] ? { voiceRequest: JSON.parse(str(r['voice_request'])) as Message['voiceRequest'] } : {}),
       ...(Number(r['versions'] ?? 1) > 1 ? { version: { n: Number(r['version']), of: Number(r['versions']) } } : {})
     }
+  }
+
+  setVoiceRequest(id: string, request: NonNullable<Message['voiceRequest']>): void {
+    this.db.prepare('UPDATE messages SET voice_request = ? WHERE id = ?').run(JSON.stringify(request), id)
   }
 
   // A request's short title (src/core/titles.ts).

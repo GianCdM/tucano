@@ -358,10 +358,18 @@ export class People {
   heritageAt(): number {
     return this.db.once('heritageAt', () => Number(this.db.meta('heritageAt') ?? 0))
   }
-  // Where a member's view of a channel starts: one line, in place of what came before.
+  // A shared transcript can point to a private Tuca conversation.
+  private messageFor(person: Person, m: Message): Message {
+    if (!m.voiceRequest) return m
+    const { voiceRequest, ...message } = m
+    return m.author.kind === 'person' && m.author.id === person.id &&
+      !this.conversationError(person, voiceRequest.conversationId) &&
+      this.db.messageConversation(voiceRequest.messageId) === voiceRequest.conversationId ? m : message
+  }
+
   // A page of one conversation's messages (scrolling back, a thread) as this person reads it.
-  pageFor(person: Pick<Person, 'id' | 'role'>, messages: Message[]): Message[] {
-    const shown = messages.filter((m) => this.visibleAt(person, m))
+  pageFor(person: Person, messages: Message[]): Message[] {
+    const shown = messages.filter((m) => this.visibleAt(person, m)).map((m) => this.messageFor(person, m))
     return shown.length < messages.length ? [this.boundaryLine(messages[0]!.conversationId), ...shown] : shown
   }
 
@@ -412,7 +420,8 @@ export class People {
     const conversation = (id: string): boolean => this.canSeeConversation(person, this.conversationOf(id))
     switch (event.type) {
       case 'message':
-        return conversation(event.message.conversationId) && this.visibleAt(person, event.message) ? event : undefined
+        return conversation(event.message.conversationId) && this.visibleAt(person, event.message)
+          ? { ...event, message: this.messageFor(person, event.message) } : undefined
       case 'delta':
       case 'thinking':
         // What the model is thinking reaches exactly who the reply's text reaches.
@@ -781,7 +790,7 @@ export class People {
     const cut = new Set<string>()
     for (const m of base.messages) {
       if (!seen.has(m.conversationId)) continue
-      if (this.visibleAt(person, m)) messages.push(m)
+      if (this.visibleAt(person, m)) messages.push(this.messageFor(person, m))
       else cut.add(m.conversationId)
     }
     // The demo connector is a path on the owner's machine: the owner's to add.

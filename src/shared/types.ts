@@ -758,6 +758,7 @@ export interface Message {
   threadArchivedAt?: number // on the message that started a thread: set aside, one line in the conversation until something new is said in it
   voiceSessionId?: string // messages spoken during a live voice call (grouped in a collapsible block in the UI)
   voiceRelayFrom?: string // source conversation of a request forwarded by Eco to Tuca
+  voiceRequest?: { conversationId: string; messageId: string } // Tuca request sent from this transcript turn
 }
 
 // When a message was said: a reply when it ended, anything else when it was written. `at` stays when it

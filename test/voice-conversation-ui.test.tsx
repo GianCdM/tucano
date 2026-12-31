@@ -9,7 +9,7 @@ const state = {
   },
   conversations: [{ id: 'c-geral', kind: 'channel' as const, name: 'geral', members: [] }],
   agents: [],
-  messages: []
+  messages: {} as Record<string, Message[]>
 }
 
 vi.mock('../src/renderer/src/store', () => ({
@@ -36,6 +36,7 @@ import type { Message } from '../src/shared/types'
 describe('VoiceConversation UI', () => {
   afterEach(() => {
     setLang('en')
+    state.messages = {}
     state.settings = {
       realtime: { enabled: false, provider: 'gemini' },
       realtimeKeys: { gemini: false }
@@ -240,6 +241,22 @@ describe('VoiceConversation UI', () => {
       expect(html).toContain('Ouvindo')
       expect(html).toContain('Edu · pedido em andamento')
       expect(html).not.toContain('Aguardando')
+    })
+
+    it('shows the current call’s Tuca request on the bar and keeps it in the saved transcript', () => {
+      setLang('pt')
+      const turn: Message = {
+        id: 'v1', conversationId: 'c-geral', author: { kind: 'person', id: 'p1' },
+        text: 'Confira o horário', at: 1, voiceSessionId: 'vs-1',
+        voiceRequest: { conversationId: 'tuca-dm', messageId: 'request-1' }
+      }
+      state.messages = { 'c-geral': [turn] }
+      call({ sessionId: 'other-call' })
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).not.toContain('Ver pedido na Tuca')
+      call()
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('Ver pedido na Tuca')
+      clearCall()
+      expect(renderToStaticMarkup(<VoiceSessionBlock messages={[turn]} focus={turn.id} />)).toContain('Ver pedido na Tuca')
     })
 
     it('keeps a failure on the bar with the way to settings', () => {

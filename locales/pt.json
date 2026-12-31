@@ -11297,6 +11297,7 @@
   "ui.voiceConversation.reconnect": "Reconectar",
   "ui.voiceConversation.secondsOption": "{seconds} segundos",
   "ui.voiceConversation.sessionTitle": "Conversa por voz com Eco",
+  "ui.voiceConversation.openTucaRequest": "Ver pedido na Tuca",
   "ui.voiceConversation.sessionTurnsMany": "{count} falas",
   "ui.voiceConversation.sessionTurnsOne": "1 fala",
   "ui.voiceConversation.settingsLead": "Converse ao vivo por voz com Eco usando a chave de API do seu provedor.",
