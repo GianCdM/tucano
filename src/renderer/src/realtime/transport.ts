@@ -1,6 +1,7 @@
 // Provider-agnostic client transport for live voice sessions.
 // The orb UI, transcript list, and idle timeout talk only to this interface.
 import type { RealtimeSessionGrant } from '../../../shared/realtime'
+import type { CueKind } from './cue'
 
 export type RealtimeState = 'connecting' | 'listening' | 'speaking' | 'closed'
 
@@ -19,4 +20,6 @@ export interface RealtimeTransport {
   injectNote(text: string, opts?: { quiet?: boolean }): void
   setIdleTimeout(ms: number): void
   disconnect(reason?: string): void
+  /** Plays a join/leave tone; works after disconnect too, for the end of the call. */
+  cue(kind: CueKind): void
 }

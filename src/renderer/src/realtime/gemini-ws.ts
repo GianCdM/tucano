@@ -4,6 +4,7 @@ import { L } from '../../../shared/lang'
 import type { RealtimeSessionGrant } from '../../../shared/realtime'
 import type { RealtimeEvent, RealtimeTransport } from './transport'
 import { routeThroughWebRtc, type AecLoopback } from './aec-loopback'
+import { scheduleCue, type CueKind } from './cue'
 
 const INPUT_RATE = 16_000
 const OUTPUT_RATE = 24_000
@@ -425,6 +426,23 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
         }
       })
     )
+  }
+
+  cue(kind: CueKind): void {
+    // In the call: on the voice's bus, which the echo canceller sees, so the open mic doesn't send it.
+    if (!this.closed && this.outCtx && this.outBus) {
+      if (this.outCtx.state === 'suspended') void this.outCtx.resume()
+      scheduleCue(this.outCtx, this.outBus, kind)
+      return
+    }
+    // After the call the mic is already off: straight to the speakers, on a context of its own.
+    try {
+      const ctx = new AudioContext()
+      const end = scheduleCue(ctx, ctx.destination, kind)
+      setTimeout(() => void ctx.close(), Math.max(0, end - ctx.currentTime) * 1000 + 100)
+    } catch {
+      // No audio output: the tone is only a nicety.
+    }
   }
 
   disconnect(reason = 'user'): void {

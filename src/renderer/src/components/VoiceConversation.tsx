@@ -6,6 +6,7 @@ import { DEFAULT_REALTIME_PROVIDER, type RealtimeDispatchedRun } from '../../../
 import { questionsOf } from '../../../shared/questions'
 import type { Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
+import { stateCue } from '../realtime/cue'
 import { spanOf } from '../routine-runs'
 import { getState, isMine, navigate, personName, realtimeCallTool, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
 import { workNow, workOf } from '../work'
@@ -208,6 +209,10 @@ export interface RealtimeSession {
 export function useRealtimeSession(conversationId: string | undefined): RealtimeSession {
   const agents = useStore((s) => s.agents)
   const messages = useStore((s) => s.messages)
+  const sounds = useStore((s) => s.settings.sounds !== false)
+  const soundsRef = useRef(sounds) // the same switch as the notification sounds
+  soundsRef.current = sounds
+  const joinedRef = useRef(false) // the line opened: its end gets the leave tone
 
   const [state, setState] = useState<RealtimeState>('connecting')
   const [reason, setReason] = useState<string | undefined>()
@@ -251,6 +256,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       if (ev.type === 'state') {
         setState(ev.state)
         if (ev.reason) setReason(ev.reason)
+        const cue = stateCue(ev.state, ev.reason, joinedRef.current)
+        if (ev.state === 'listening') joinedRef.current = true
+        if (ev.state === 'closed') joinedRef.current = false
+        if (cue && soundsRef.current) transportRef.current?.cue(cue)
         if (ev.state === 'closed') {
           setLevels({ input: 0, output: 0 })
           endingByAssistantRef.current = false
@@ -319,6 +328,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     setSessionId(sessionIdRef.current)
     transportRef.current?.disconnect('restart')
     transportRef.current = null
+    joinedRef.current = false
     pendingRunsRef.current = []
     notifiedMsgsRef.current.clear()
     activityToldRef.current.clear()
@@ -408,6 +418,8 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     mutedRef.current = next
     setMuted(next)
     transportRef.current?.setMuted(next)
+    // Only the person's own mute sounds; the pause while typing (setTyping) stays silent.
+    if (soundsRef.current) transportRef.current?.cue(next ? 'leave' : 'join')
   }, [])
 
   // While the person types, the mic is paused so Eco doesn't answer the keyboard; it opens again as it was.
