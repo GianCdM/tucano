@@ -441,6 +441,22 @@ describe('realtime RPC integration in core', () => {
     expect(channelGrant.systemPrompt).toContain('#pesquisa')
     expect(channelGrant.recentTurns.some((t) => t.text === 'Contexto do canal pesquisa')).toBe(true)
 
+    // The core stamps the end once, retains the actual turn time and broadcasts the update.
+    const line = await client.call<{ id: string }>('realtimeRecordTurn', {
+      conversationId: channelId, sessionId: channelGrant.sessionId, role: 'assistant', text: 'Goodbye', at: 10
+    })
+    await client.call('realtimeFinish', { conversationId: grant.conversationId, sessionId: channelGrant.sessionId })
+    expect((await client.call<Snapshot>('snapshot')).messages.find((m) => m.id === line.id)?.voiceSessionEndedAt).toBeUndefined()
+    const beforeEnd = Date.now()
+    await client.call('realtimeFinish', { conversationId: channelId, sessionId: channelGrant.sessionId })
+    const finished = (await client.call<Snapshot>('snapshot')).messages.find((m) => m.id === line.id)!
+    expect(finished.at).toBe(10)
+    expect(finished.voiceSessionEndedAt).toBeGreaterThanOrEqual(beforeEnd)
+    expect(client.events).toContainEqual({ type: 'message', message: expect.objectContaining({ id: line.id, voiceSessionEndedAt: finished.voiceSessionEndedAt }) })
+    await client.call('realtimeFinish', { conversationId: channelId, sessionId: channelGrant.sessionId })
+    expect((await client.call<Snapshot>('snapshot')).messages.find((m) => m.id === line.id)?.voiceSessionEndedAt).toBe(finished.voiceSessionEndedAt)
+    expect((await client.call<Snapshot>('snapshot')).messages.find((m) => m.id === recAst?.id)?.voiceSessionEndedAt).toBeUndefined()
+
     // Stage 3: internal tools (list_conversations, get_state, read_conversation, send_message)
     const listed = await client.call<ToolRes>('realtimeCallTool', {
       conversationId: grant.conversationId,

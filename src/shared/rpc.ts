@@ -141,6 +141,7 @@ export interface Api {
   realtimeOptions(p: { provider: RealtimeProviderId }): Promise<RealtimeOptions>
   realtimeStart(p: { conversationId?: string }): Promise<RealtimeSessionGrant>
   realtimeRecordTurn(p: { conversationId: string; role: 'user' | 'assistant'; text: string; sessionId?: string; at?: number }): { id: string } | null
+  realtimeFinish(p: { conversationId: string; sessionId: string }): void
   realtimeCallTool(p: { conversationId: string; name: string; args: Record<string, unknown>; sessionId?: string }): Promise<RealtimeToolResult>
   localPath(p: { messageId: string; path: string }): LocalInfo | null // what a path this agent cited can do; null: it stays text
   openLocal(p: { messageId: string; path: string; how: 'open' | 'reveal' }): void

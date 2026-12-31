@@ -17,41 +17,51 @@ export type Shown =
   | { kind: 'no-news'; key: string; routineId: string; name: string; runs: RoutineRunPair[] }
   // Work the agents did between themselves in a thread (backstage.ts), as one line; `shown`: its replies that stay out of it.
   | { kind: 'backstage'; key: string; stretch: Stretch; shown: string[] }
-  // Consecutive turns from one live voice session, folded into a single collapsible block.
+  // The turns from one voice session, folded into a single collapsible block.
   | { kind: 'voice-session'; key: string; sessionId: string; messages: Message[] }
 
 const failedRun = (m: Message): boolean => m.run?.status === 'failed' || m.run?.status === 'interrupted'
 
-function foldVoiceSessions(rows: Shown[]): Shown[] {
-  const out: Shown[] = []
-  let group: Message[] = []
-  let sessionId = ''
-  const flush = (): void => {
-    if (!group.length) return
-    out.push({ kind: 'voice-session', key: `voice:${sessionId}:${group[0]!.id}`, sessionId, messages: group })
-    group = []
-    sessionId = ''
-  }
+function foldVoiceSessions(rows: Shown[], activeSessionId?: string): Shown[] {
+  const calls = new Map<string, Message[]>()
+  const written: Shown[] = []
   for (const row of rows) {
-    if (row.kind === 'message' && !row.ask && row.message.voiceSessionId) {
-      const sid = row.message.voiceSessionId
-      if (group.length && sid !== sessionId) flush()
-      sessionId = sid
-      group.push(row.message)
+    const m = row.kind === 'message' && !row.ask ? row.message : undefined
+    if (!m?.voiceSessionId) {
+      written.push(row)
       continue
     }
-    flush()
+    const turns = calls.get(m.voiceSessionId)
+    if (turns) turns.push(m)
+    else calls.set(m.voiceSessionId, [m])
+  }
+  if (!calls.size) return rows
+
+  const sessions = [...calls].map(([sessionId, messages]) => {
+    const last = messages.at(-1)!
+    return {
+      row: { kind: 'voice-session' as const, key: messages[0]!.id, sessionId, messages },
+      at: sessionId === activeSessionId ? Infinity : last.voiceSessionEndedAt ?? last.at
+    }
+  }).sort((a, b) => a.at - b.at)
+  const out: Shown[] = []
+  let next = 0
+  for (const row of written) {
+    const m = row.kind === 'message' ? row.message : row.kind === 'no-news' ? row.runs.at(-1)?.reply : undefined
+    const at = !m || m.run?.status === 'working' ? Infinity : saidAt(m)
+    // Leave written rows in their existing order, including when one shares the call's end time.
+    while (next < sessions.length && sessions[next]!.at < at) out.push(sessions[next++]!.row)
     out.push(row)
   }
-  flush()
+  for (const session of sessions.slice(next)) out.push(session.row)
   return out
 }
 
 // `threaded`: whether a message has a thread. One that does carries talk of its own: it stays whole.
-export function shownMessages(messages: Message[], routines: Pick<Routine, 'id' | 'agentId'>[], threaded: (id: string) => boolean = () => false): Shown[] {
+export function shownMessages(messages: Message[], routines: Pick<Routine, 'id' | 'agentId'>[], threaded: (id: string) => boolean = () => false, activeSessionId?: string): Shown[] {
   const asks = new Map<string, Message>()
   for (const m of messages) if (m.author.kind === 'routine' && !m.threadId) asks.set(m.id, m)
-  if (asks.size === 0) return foldVoiceSessions(messages.map((message) => ({ kind: 'message', message })))
+  if (asks.size === 0) return foldVoiceSessions(messages.map((message) => ({ kind: 'message', message })), activeSessionId)
 
   // Each reply with the routine's message it answers: kept on its run since that was recorded.
   const askOf = new Map<string, Message>() // reply id → ask
@@ -112,7 +122,7 @@ export function shownMessages(messages: Message[], routines: Pick<Routine, 'id' 
   }
   // Only failures: they show whole (flush keeps none of them).
   flush()
-  return foldVoiceSessions(out)
+  return foldVoiceSessions(out, activeSessionId)
 }
 
 // The messages a shown item stands for: where to scroll when the app opens on one of them.

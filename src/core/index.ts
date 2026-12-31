@@ -4743,6 +4743,16 @@ const api: Handlers = {
     return { id }
   },
 
+  realtimeFinish: ({ conversationId, sessionId }, ctx) => {
+    reach(ctx, conversationId)
+    const call = voiceCalls.get(sessionId)
+    if (!call || call.personId !== ctx.person.id || call.conversationId !== conversationId) return
+    const last = db.finishVoiceSession(conversationId, sessionId, Date.now())
+    voiceCalls.delete(sessionId)
+    // Only the transcript's metadata changed. It counts as no new message or notification.
+    if (last) hub.emit({ type: 'message', message: last })
+  },
+
   realtimeCallTool: async (p, ctx) => {
     const r = await voiceTool(p, ctx)
     console.info(`[voice] ${p.name}: ${r.ok ? 'ok' : 'error'}`)

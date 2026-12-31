@@ -8,7 +8,7 @@ import type { Delegation, Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
 import { stateCue } from '../realtime/cue'
 import { spanOf } from '../routine-runs'
-import { getState, isMine, navigate, personName, realtimeCallTool, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
+import { getState, isMine, navigate, personName, realtimeCallTool, realtimeFinish, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
 import { workNow, workOf } from '../work'
 import { callControls, callPhase, clearCall, publishCall, startCall, useCall, type CallPhase, type CallView } from '../voice-call'
 import { canRecord } from '../voice'
@@ -252,13 +252,26 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const [sessionId, setSessionId] = useState('')
 
   const transportRef = useRef<RealtimeTransport | null>(null)
-  const activeConvIdRef = useRef<string | undefined>(conversationId)
+  const activeConvIdRef = useRef<string | undefined>(undefined)
   const sessionIdRef = useRef<string>(newVoiceSessionId())
   const grantSessionRef = useRef<string | undefined>(undefined)
   const savedUserTurnRef = useRef<Promise<boolean>>(Promise.resolve(true))
+  const recording = useRef(new Set<Promise<boolean>>())
   const persistTurn = useCallback((convId: string, role: 'user' | 'assistant', text: string): void => {
     const saved = realtimeRecordTurn(convId, role, text, sessionIdRef.current).then((line) => !!line, () => false)
+    const writes = recording.current
+    writes.add(saved)
+    void saved.then(() => writes.delete(saved))
     if (role === 'user') savedUserTurnRef.current = saved
+  }, [])
+  const recordEnd = useCallback(() => {
+    const convId = activeConvIdRef.current
+    const sessionId = grantSessionRef.current
+    activeConvIdRef.current = undefined
+    grantSessionRef.current = undefined
+    if (!convId || !sessionId) return
+    // On the web, the last transcript POST can still be in flight when the transport closes.
+    void Promise.all(recording.current).then(() => realtimeFinish(convId, sessionId)).catch(() => {})
   }, [])
   const pendingRunsRef = useRef<PendingAgentRun[]>([])
   const notifiedMsgsRef = useRef<Set<string>>(new Set())
@@ -292,7 +305,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         if (ev.state === 'closed') joinedRef.current = false
         if (cue && soundsRef.current) transportRef.current?.cue(cue)
         if (ev.state === 'closed') {
-          activeConvIdRef.current = undefined
+          recordEnd()
           setLevels({ input: 0, output: 0 })
           endingByAssistantRef.current = false
           clearEndTimer()
@@ -360,20 +373,22 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
           })
       }
     },
-    [clearEndTimer, finishByAssistant, persistTurn]
+    [clearEndTimer, finishByAssistant, persistTurn, recordEnd]
   )
 
   const startSession = useCallback(async () => {
     const resumedAt = Date.now()
     clearEndTimer()
     endingByAssistantRef.current = false
-    sessionIdRef.current = newVoiceSessionId()
-    const requested = sessionIdRef.current
-    grantSessionRef.current = undefined
-    savedUserTurnRef.current = Promise.resolve(true)
-    setSessionId(sessionIdRef.current)
     transportRef.current?.disconnect('restart')
     transportRef.current = null
+    recordEnd()
+    recording.current = new Set()
+    sessionIdRef.current = newVoiceSessionId()
+    const requested = sessionIdRef.current
+    let started = requested
+    savedUserTurnRef.current = Promise.resolve(true)
+    setSessionId(requested)
     joinedRef.current = false
     pendingRunsRef.current = []
     notifiedMsgsRef.current.clear()
@@ -391,7 +406,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       if (requested !== sessionIdRef.current) return
       grantSessionRef.current = grant.sessionId
       if (grant.sessionId) {
-        sessionIdRef.current = grant.sessionId
+        started = sessionIdRef.current = grant.sessionId
         setSessionId(grant.sessionId)
       }
       baseIdleMsRef.current = grant.idleTimeoutSec * 1000
@@ -402,12 +417,16 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       setSessionConvId(grant.conversationId)
       const transport = createRealtimeTransport(grant)
       transportRef.current = transport
-      await transport.connect(grant, handleEvent)
+      await transport.connect(grant, (event) => {
+        if (transportRef.current === transport) handleEvent(event)
+      })
     } catch (err) {
+      if (sessionIdRef.current !== started) return
+      recordEnd()
       setState('closed')
       setError(err instanceof Error ? err.message : String(err))
     }
-  }, [clearEndTimer, conversationId, handleEvent])
+  }, [clearEndTimer, conversationId, handleEvent, recordEnd])
 
   useEffect(() => {
     void startSession()
@@ -415,8 +434,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       clearEndTimer()
       transportRef.current?.disconnect('unmount')
       transportRef.current = null
+      sessionIdRef.current = ''
+      recordEnd()
     }
-  }, [clearEndTimer, startSession])
+  }, [clearEndTimer, startSession, recordEnd])
 
   // Call duration timer while connected.
   useEffect(() => {
@@ -458,7 +479,12 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     (why = 'user') => {
       clearEndTimer()
       endingByAssistantRef.current = false
-      transportRef.current?.disconnect(why)
+      if (transportRef.current) transportRef.current.disconnect(why)
+      else {
+        sessionIdRef.current = ''
+        setReason(why)
+        setState('closed')
+      }
     },
     [clearEndTimer]
   )
@@ -1012,7 +1038,7 @@ export function InCallMark({ conversationId }: { conversationId?: string }): Rea
 const shortTime = (at: number): string =>
   new Date(at).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
 
-// Collapsible card in a conversation timeline grouping consecutive turns from one live voice session.
+// Collapsible card for one voice session in the conversation timeline.
 // Collapsed by default so voice chatter never buries agent replies, expandable in one click to review.
 export function VoiceSessionBlock({
   messages,
@@ -1022,11 +1048,12 @@ export function VoiceSessionBlock({
   focus?: string
 }): ReactNode {
   // The block of the call going on now: marked live and open, so its lines show as they are said.
-  const live = useCall((c) => !!c?.view?.sessionId && c.view.sessionId === messages[0]?.voiceSessionId)
+  const live = useCall((c) => !!c?.view?.sessionId && c.view.state !== 'closed' && c.view.sessionId === messages[0]?.voiceSessionId)
   const [open, setOpen] = useState(() => !!focus || live)
   const storeState = useStore((s) => s)
   const firstId = messages[0]?.id ?? ''
-  const span = spanOf(messages.map((m) => m.at))
+  const last = messages.at(-1)
+  const span = last ? spanOf([messages[0]!.at, last.voiceSessionEndedAt ?? last.at]) : ''
   const countLabel =
     messages.length === 1
       ? L('ui.voiceConversation.sessionTurnsOne')

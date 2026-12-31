@@ -114,6 +114,26 @@ describe('VoiceConversation UI', () => {
     expect(expandedEn).toContain('Echo')
   })
 
+  it('keeps one block at the bottom while live and then uses the saved end in the timeline', () => {
+    const turn = (id: string, at: number, voiceSessionId: string): Message =>
+      ({ id, at, conversationId: 'c-geral', author: { kind: 'voice' }, text: id, voiceSessionId })
+    const written = (id: string, at: number): Message =>
+      ({ id, at, conversationId: 'c-geral', author: { kind: 'person', id: 'p1' }, text: id })
+    const first = turn('first', 1, 'call')
+    const during = written('during', 2)
+    const last = turn('last', 3, 'call')
+    const afterLastTurn = written('after-last-turn', 4)
+    const nextCall = turn('next', 6, 'next-call')
+    const rows = (input: Message[], active?: string) => shownMessages(input, [], undefined, active).map(
+      (row) => row.kind === 'voice-session' ? row.messages.map((m) => m.id) : row.kind === 'message' ? row.message.id : row.key
+    )
+    expect(rows([first, during, last, afterLastTurn], 'call')).toEqual(['during', 'after-last-turn', ['first', 'last']])
+    expect(rows([first, during, { ...last, voiceSessionEndedAt: 5 }, afterLastTurn, nextCall])).toEqual(
+      ['during', 'after-last-turn', ['first', 'last'], ['next']]
+    )
+    expect(rows([first, during, last, afterLastTurn])).toEqual(['during', ['first', 'last'], 'after-last-turn'])
+  })
+
   it('closes the live lines when Gemini finalizes both sides at turnComplete, without duplicating them', () => {
     // Gemini streams the person's words, then Eco's, and only flushes both as final at turnComplete:
     // the person's final arrives while Eco's live line is the last one on screen.

@@ -1030,6 +1030,7 @@ const COLUMNS: [string, string, string][] = [
   ['messages', 'send_mode', 'TEXT'],
   // Messages spoken during a live voice call (grouped in a collapsible block in the UI).
   ['messages', 'voice_session_id', 'TEXT'],
+  ['messages', 'voice_session_ended_at', 'INTEGER'],
   ['messages', 'voice_relay_from', 'TEXT'],
   ['messages', 'voice_request', 'TEXT'],
   // An agent's reserves after the first (Agent.moreReserves), as JSON: [{"modelId", "accountId"?}].
@@ -1139,6 +1140,10 @@ export function freshSchema(): Shape {
     mem.exec(`
       CREATE INDEX IF NOT EXISTS messages_said_late ON messages (conversation_id, ${SAID}) WHERE ${SAID_LATE};
       CREATE INDEX IF NOT EXISTS messages_waiting ON messages (conversation_id) WHERE ${WAITS_ANSWER};
+      CREATE INDEX IF NOT EXISTS messages_voice_turns ON messages (conversation_id, voice_session_id, at)
+        WHERE thread_id IS NULL AND voice_session_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS messages_voice_ends ON messages (conversation_id, voice_session_ended_at)
+        WHERE voice_session_ended_at IS NOT NULL;
     `)
     const rows = mem.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid").all() as { type: string; name: string; sql: string }[]
     const tables = new Map(rows.filter((r) => r.type === 'table').map((r) => [r.name, r.sql]))
@@ -2222,10 +2227,20 @@ export class Db {
       ...(r['edited_at'] ? { editedAt: Number(r['edited_at']) } : {}),
       ...(r['thread_archived_at'] ? { threadArchivedAt: Number(r['thread_archived_at']) } : {}),
       ...(r['voice_session_id'] ? { voiceSessionId: str(r['voice_session_id']) } : {}),
+      ...(r['voice_session_ended_at'] != null ? { voiceSessionEndedAt: Number(r['voice_session_ended_at']) } : {}),
       ...(r['voice_relay_from'] ? { voiceRelayFrom: str(r['voice_relay_from']) } : {}),
       ...(r['voice_request'] ? { voiceRequest: JSON.parse(str(r['voice_request'])) as Message['voiceRequest'] } : {}),
       ...(Number(r['versions'] ?? 1) > 1 ? { version: { n: Number(r['version']), of: Number(r['versions']) } } : {})
     }
+  }
+
+  finishVoiceSession(conversationId: string, sessionId: string, endedAt: number): Message | undefined {
+    const row = this.db.prepare(
+      `UPDATE messages SET voice_session_ended_at = ?
+       WHERE id = (SELECT id FROM messages WHERE conversation_id = ? AND voice_session_id = ? AND thread_id IS NULL ORDER BY at DESC, rowid DESC LIMIT 1)
+       AND voice_session_ended_at IS NULL RETURNING *`
+    ).get(endedAt, conversationId, sessionId) as Row | undefined
+    return row && this.toMessage(row)
   }
 
   setVoiceRequest(id: string, request: NonNullable<Message['voiceRequest']>): void {
@@ -2407,6 +2422,28 @@ export class Db {
     return [...late, ...rest].map((r) => this.toMessage(r))
   }
 
+  // Pull the page's start back to include each visible call as a unit. Include the written
+  // messages between its turns so the pagination cursor still describes a complete range.
+  private voicePageStart(conversationId: string, from: number, before: number): number {
+    const first = this.db.prepare(
+      `WITH calls AS (
+         SELECT voice_session_id FROM messages WHERE conversation_id = ?1 AND thread_id IS NULL
+            AND voice_session_id IS NOT NULL AND at >= ?2 AND at < ?3
+         UNION
+         SELECT voice_session_id FROM messages WHERE conversation_id = ?1 AND voice_session_ended_at >= ?2 AND voice_session_ended_at < ?3
+       )
+       SELECT MIN((SELECT at FROM messages WHERE conversation_id = ?1 AND thread_id IS NULL
+           AND voice_session_id = calls.voice_session_id ORDER BY at LIMIT 1)) AS at FROM calls`
+    )
+    // A newly included turn can belong to another call that started even earlier.
+    while (true) {
+      const row = first.get({ 1: conversationId, 2: from, 3: before }) as { at: number | null }
+      if (row.at === null || row.at >= from) return from
+      before = from
+      from = row.at
+    }
+  }
+
   // What the window opens with: each conversation's latest `n` messages outside threads, the threads
   // still going wherever they started, and every routine's request with its reply (Routines draws what
   // ran), each with all its replies. `since`: per conversation with older ones left, from when it's whole.
@@ -2426,12 +2463,13 @@ export class Db {
       for (const m of page) roots.add(m.id)
       const at = page.at(-1)?.at
       if (extra && at !== undefined) {
+        const from = this.voicePageStart(id, at, Infinity)
         // Older pages start strictly before this time. Keep the entire millisecond together.
-        if (extra.at === at) {
-          const tied = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND thread_id IS NULL AND at = ?').all(id, at)
-          for (const row of tied) roots.add(str(row['id']))
+        if (extra.at >= from) {
+          const added = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND thread_id IS NULL AND at >= ? AND at <= ?').all(id, from, at)
+          for (const row of added) roots.add(str(row['id']))
         }
-        if (extra.at < at || this.db.prepare('SELECT 1 FROM messages WHERE conversation_id = ? AND thread_id IS NULL AND at < ? LIMIT 1').get(id, at)) cut.push([id, at])
+        if (extra.at < from || this.db.prepare('SELECT 1 FROM messages WHERE conversation_id = ? AND thread_id IS NULL AND at < ? LIMIT 1').get(id, from)) cut.push([id, from])
       }
       for (const r of threads.all(id, n)) roots.add(str(r['thread_id']))
     }
@@ -2476,14 +2514,16 @@ export class Db {
         ? this.db.prepare('SELECT id, at FROM messages WHERE conversation_id = ? AND thread_id IS NULL AND at < ? ORDER BY at DESC LIMIT ?').all(conversationId, before, n)
         : this.db.prepare('SELECT id, at FROM messages WHERE conversation_id = ? AND thread_id IS NULL AND at < ? AND at >= ? ORDER BY at DESC').all(conversationId, before, from)
     ) as Row[]
-    const oldest = page.length ? Number(page.at(-1)!['at']) : Math.min(before, from ?? before)
+    const oldest = page.length
+      ? this.voicePageStart(conversationId, Number(page.at(-1)!['at']), before)
+      : Math.min(before, from ?? before)
     const more = !!this.db.prepare('SELECT 1 FROM messages WHERE conversation_id = ? AND thread_id IS NULL AND at < ? LIMIT 1').get(conversationId, oldest)
     const since = more ? oldest : 0
     if (!page.length) return { messages: [], since }
-    const ids = JSON.stringify(page.map((r) => str(r['id'])))
     const rows = this.db
-      .prepare('SELECT * FROM messages WHERE conversation_id = ? AND (id IN (SELECT value FROM json_each(?)) OR thread_id IN (SELECT value FROM json_each(?))) ORDER BY at')
-      .all(conversationId, ids, ids) as Row[]
+      .prepare(`WITH roots AS (SELECT id FROM messages WHERE conversation_id = ?1 AND thread_id IS NULL AND at >= ?2 AND at < ?3)
+        SELECT * FROM messages WHERE conversation_id = ?1 AND (id IN roots OR thread_id IN roots) ORDER BY at, rowid`)
+      .all({ 1: conversationId, 2: oldest, 3: before }) as Row[]
     return { messages: rows.map((r) => this.toMessage(r)), since }
   }
 

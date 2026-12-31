@@ -757,6 +757,7 @@ export interface Message {
   version?: { n: number; of: number } // edited after an agent answered: the version shown (and read by the agents), of how many
   threadArchivedAt?: number // on the message that started a thread: set aside, one line in the conversation until something new is said in it
   voiceSessionId?: string // messages spoken during a live voice call (grouped in a collapsible block in the UI)
+  voiceSessionEndedAt?: number // kept on the last recorded turn when the core hears the call end
   voiceRelayFrom?: string // source conversation of a request forwarded by Eco to Tuca
   voiceRequest?: { conversationId: string; messageId: string } // Tuca request sent from this transcript turn
 }

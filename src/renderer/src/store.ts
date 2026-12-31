@@ -1350,6 +1350,8 @@ export const realtimeRecordTurn = (
     ...(sessionId ? { sessionId } : {}),
     ...(at !== undefined ? { at } : {})
   })
+export const realtimeFinish = (conversationId: string, sessionId: string): Promise<void> =>
+  call('realtimeFinish', { conversationId, sessionId })
 export const realtimeCallTool = (
   conversationId: string,
   name: string,

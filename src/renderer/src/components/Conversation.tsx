@@ -559,7 +559,8 @@ function ConversationRows({ rootId, listKey, messages: all, replies, older, conv
   const messages = useMemo(() => asShown(all, cardAnswers(everything)), [all, everything])
   // A routine's message rides on its reply, and its runs with nothing new fold into one line (routine-runs.ts).
   const routines = useStore((s) => s.routines)
-  const whole = useMemo(() => shownMessages(messages, routines, replies ? (mid) => !!replies.get(mid)?.length : undefined), [messages, routines, replies])
+  const activeSessionId = useCall((c) => c?.conversationId === conversationId && c.view?.state !== 'closed' ? c.view?.sessionId : undefined)
+  const whole = useMemo(() => shownMessages(messages, routines, replies ? (mid) => !!replies.get(mid)?.length : undefined, activeSessionId), [messages, routines, replies, activeSessionId])
   // In a thread, what the agents asked of each other and did about it is one line (backstage.ts).
   const leveRows = useStore(isLeve) // Leve draws its own replies: nothing folds there
   const delegations = useStore((s) => (rootId && !leveRows ? s.delegations : NO_DELEGATIONS))
@@ -725,7 +726,7 @@ function ConversationRows({ rootId, listKey, messages: all, replies, older, conv
   useLayoutEffect(() => {
     const el = ref.current
     if (el && stick.current && !focus) el.scrollTop = el.scrollHeight
-  }, [focus, last, lead, messages.length])
+  }, [focus, last, lead, messages.length, activeSessionId])
   useLayoutEffect(() => {
     const at = last?.at
     const previous = lastAt.current

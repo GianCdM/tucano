@@ -92,6 +92,40 @@ describe('older messages, as the scroll gets there', () => {
     expect(last.since).toBe(0) // all of it is here now
   })
 
+  it('keeps a voice call and interleaved text whole across opening and older page boundaries', () => {
+    const earlier = say('c1', 'earlier')
+    const turn = (text: string): Message => {
+      const m: Message = { id: `v${clock}`, conversationId: 'c1', author: { kind: 'voice' }, text, at: clock++, voiceSessionId: 'call' }
+      db.saveMessage(m)
+      return m
+    }
+    const firstTurn = turn('first turn')
+    say('c1', 'written during the call')
+    for (let i = 2; i <= 7; i++) turn(`turn ${i}`)
+    const wholeCall = ['first turn', 'written during the call', ...Array.from({ length: 6 }, (_, i) => `turn ${i + 2}`)]
+
+    const opening = db.openingMessages(3)
+    expect(ids(opening.messages)).toEqual(wholeCall)
+    expect(opening.since).toEqual({ c1: firstTurn.at })
+    expect(ids(db.messagesBefore('c1', opening.since.c1!, 3).messages)).toEqual([earlier.text])
+
+    const later = say('c1', 'later')
+    const older = db.messagesBefore('c1', later.at, 3)
+    expect(ids(older.messages)).toEqual(wholeCall)
+    expect(older.since).toBe(firstTurn.at)
+  })
+
+  it('loads a call at its recorded end even when its last turn predates the page', () => {
+    db.saveMessage({ id: 'voice', conversationId: 'c1', author: { kind: 'voice' }, text: 'last turn', at: clock++, voiceSessionId: 'call' })
+    say('c1', 'earlier in the call')
+    const firstWritten = say('c1', 'during the call')
+    db.finishVoiceSession('c1', 'call', clock++)
+    const later = say('c1', 'after the call')
+
+    expect(ids(db.openingMessages(2).messages)).toEqual(['last turn', 'earlier in the call', 'during the call', 'after the call'])
+    expect(ids(db.messagesBefore('c1', later.at, 1).messages)).toEqual(['last turn', 'earlier in the call', firstWritten.text])
+  })
+
   it('go back to a message to show, however far', () => {
     const all = Array.from({ length: 10 }, (_, i) => say('c1', `m-${i}`))
     const { since } = db.openingMessages(2)
