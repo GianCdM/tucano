@@ -22,8 +22,8 @@ const listed: RealtimeOptions = {
 
 let root: Root
 const apply = vi.fn(async () => {})
-const show = async (pSettings: { model?: string; voice?: string }, options = listed): Promise<void> => {
-  await act(async () => root.render(<VoicePickers provider="gemini" pSettings={pSettings} options={options} saving={false} apply={apply} />))
+const show = async (pSettings: { model?: string; voice?: string }, options = listed, provider: 'gemini' | 'openai' = 'gemini'): Promise<void> => {
+  await act(async () => root.render(<VoicePickers provider={provider} pSettings={pSettings} options={options} saving={false} apply={apply} />))
 }
 const select = (label: string): HTMLSelectElement => document.querySelector(`select[aria-label="${label}"]`) as unknown as HTMLSelectElement
 const optionsOf = (label: string): string[] => [...select(label).querySelectorAll('option')].map((o) => o.textContent ?? '')
@@ -79,5 +79,16 @@ describe('the voice call settings lists', () => {
     expect(optionsOf('Modelo')[0]).toBe('gemini-4-live (recomendado)')
     setLang('en')
     expect(voiceLabel({ id: 'Kore', name: 'Kore', style: 'firm' })).toBe('Kore · Firm')
+  })
+
+  it("offers OpenAI's models and documented voices, saved as OpenAI's", async () => {
+    await show({}, basicRealtimeOptions('openai'), 'openai')
+    expect(optionsOf('Modelo')).toEqual(['gpt-realtime-2.1-mini (recomendado)', 'gpt-realtime-2.1', 'gpt-realtime-1.5', 'Outro…'])
+    expect(optionsOf('Voz').slice(0, 3)).toEqual(['Padrão (marin)', 'marin', 'cedar'])
+    expect(document.getElementById('root')!.textContent).toContain('documentação dela')
+    await pick('Voz', 'cedar')
+    expect(apply).toHaveBeenCalledWith({ provider: 'openai', providerSettings: { voice: 'cedar' } })
+    await pick('Modelo', 'gpt-realtime-2.1')
+    expect(apply).toHaveBeenLastCalledWith({ provider: 'openai', providerSettings: { model: 'gpt-realtime-2.1' } })
   })
 })

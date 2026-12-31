@@ -11268,7 +11268,7 @@
   "ui.voiceConversation.presetExtendedHint": "Mais trocas recentes e descrição mais completa dos agentes.",
   "ui.voiceConversation.providerGeminiHint": "Voz ao vivo pelo Google AI Studio (aceita o plano gratuito).",
   "ui.voiceConversation.providerLabel": "Provedor",
-  "ui.voiceConversation.providerOpenaiHint": "Voz ao vivo pela OpenAI.",
+  "ui.voiceConversation.providerOpenaiHint": "Voz ao vivo pela OpenAI Realtime (cobrado por uso, sem plano gratuito).",
   "ui.voiceConversation.recentTurnsLabel": "Trocas recentes enviadas ao iniciar",
   "ui.voiceConversation.reconnect": "Reconectar",
   "ui.voiceConversation.removeKey": "Remover chave",
@@ -11323,6 +11323,8 @@
   "ui.voiceConversation.voiceBasicHint": "Lista básica, da documentação do Google: não deu pra ler agora as vozes da chave.",
   "ui.voiceConversation.voiceDefault": "Padrão do modelo",
   "ui.voiceConversation.voiceListedHint": "As vozes prontas do Gemini pra esta língua.",
+  "ui.voiceConversation.voiceOpenaiHint": "As vozes da OpenAI, da documentação dela (a OpenAI não lista vozes pela chave). Ficam fixas depois que a chamada começa a falar.",
+  "ui.voiceConversation.voiceDefaultNamed": "Padrão ({voice})",
   "ui.voiceConversation.waitingForAgent": "Aguardando {name}…",
   "ui.voiceConversation.you": "Você"
 }

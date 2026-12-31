@@ -24,6 +24,7 @@ import {
   REALTIME_PROVIDER_DEFAULTS,
   VOICE_CONTEXT_PRESETS,
   basicRealtimeOptions,
+  OPENAI_DEFAULT_VOICE,
   chosenModel,
   resolveVoiceContext,
   type RealtimeOptions,
@@ -4429,14 +4430,14 @@ export function VoicePickers({ provider, pSettings, options, saving, apply }: { 
           />
         )}
       </Field>
-      <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={options.listed.voices ? L('ui.voiceConversation.voiceListedHint') : L('ui.voiceConversation.voiceBasicHint')}>
+      <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={provider === 'openai' ? L('ui.voiceConversation.voiceOpenaiHint') : options.listed.voices ? L('ui.voiceConversation.voiceListedHint') : L('ui.voiceConversation.voiceBasicHint')}>
         <select
           aria-label={L('ui.voiceConversation.voiceNameLabel')}
           value={voice}
           disabled={saving}
           onChange={(e) => void apply({ provider, providerSettings: { voice: e.target.value } })}
         >
-          <option value="">{L('ui.voiceConversation.voiceDefault')}</option>
+          <option value="">{provider === 'openai' ? L('ui.voiceConversation.voiceDefaultNamed', { voice: OPENAI_DEFAULT_VOICE }) : L('ui.voiceConversation.voiceDefault')}</option>
           {voices.map((v) => (
             <option key={v.id} value={v.id}>
               {voiceLabel(v)}
@@ -4465,17 +4466,20 @@ function VoiceConversationCard(): ReactNode {
   const [liveOpen, setLiveOpen] = useState(false)
   // What can be picked: the basic lists at once, the provider's (read in the core, with the key) when they come.
   const [options, setOptions] = useState<RealtimeOptions>(() => basicRealtimeOptions(provider))
+  const [keyRev, setKeyRev] = useState(0) // a key saved over another: asked again
   // realtimeOptions is admin-only; the card is shown to admins, but the effect checks too.
   const admin = useStore(amAdmin)
+  // OpenAI's are asked as soon as there is a key, so a key refused or an account with no credit is said where
+  // the key is, right after pasting it; Gemini's when the advanced fields open, as before.
   useEffect(() => {
-    if (!advanced || !admin) return
+    if (!admin || (!advanced && provider !== 'openai')) return
     let live = true
     setOptions(basicRealtimeOptions(provider))
     if (hasKey && REALTIME_PROVIDER_DEFAULTS[provider].supported) void realtimeOptions(provider).then((o) => live && setOptions(o)).catch(() => {})
     return () => {
       live = false
     }
-  }, [advanced, admin, provider, hasKey])
+  }, [advanced, admin, provider, hasKey, keyRev])
 
   const apply = async (patch: Parameters<typeof realtimeConfigure>[0]): Promise<void> => {
     setSaving(true)
@@ -4545,7 +4549,7 @@ function VoiceConversationCard(): ReactNode {
         <Field
           label={L('ui.voiceConversation.apiKeyLabel')}
           hint={hasKey ? L('ui.voiceConversation.apiKeySavedHint') : L('ui.voiceConversation.apiKeyEmptyHint')}
-          error={error}
+          error={error || (hasKey ? options.error : undefined)}
         >
           <div className="row row--center gap-sm">
             <input
@@ -4562,7 +4566,7 @@ function VoiceConversationCard(): ReactNode {
                 const k = apiKeyDraft.trim()
                 if (!k) return
                 setApiKeyDraft('')
-                void apply({ provider, apiKey: k })
+                void apply({ provider, apiKey: k }).then(() => setKeyRev((n) => n + 1))
               }}
             >
               {L('ui.voiceConversation.saveKey')}

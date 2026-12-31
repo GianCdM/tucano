@@ -11268,7 +11268,7 @@
   "ui.voiceConversation.presetExtendedHint": "More recent turns and fuller agent roles.",
   "ui.voiceConversation.providerGeminiHint": "Live voice via Google AI Studio (supports free tier).",
   "ui.voiceConversation.providerLabel": "Provider",
-  "ui.voiceConversation.providerOpenaiHint": "Live voice via OpenAI.",
+  "ui.voiceConversation.providerOpenaiHint": "Live voice via OpenAI Realtime (pay as you go, no free tier).",
   "ui.voiceConversation.recentTurnsLabel": "Recent turns sent on start",
   "ui.voiceConversation.reconnect": "Reconnect",
   "ui.voiceConversation.removeKey": "Remove key",
@@ -11323,6 +11323,8 @@
   "ui.voiceConversation.voiceBasicHint": "Basic list, from Google's documentation: the key's voices couldn't be read now.",
   "ui.voiceConversation.voiceDefault": "Model's default",
   "ui.voiceConversation.voiceListedHint": "Gemini's ready-made voices for this language.",
+  "ui.voiceConversation.voiceOpenaiHint": "OpenAI's voices, from its documentation (OpenAI doesn't list them by key). Fixed once the call has spoken.",
+  "ui.voiceConversation.voiceDefaultNamed": "Default ({voice})",
   "ui.voiceConversation.waitingForAgent": "Waiting for {name}…",
   "ui.voiceConversation.you": "You"
 }
