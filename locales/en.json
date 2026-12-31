@@ -11148,6 +11148,7 @@
   "ui.usageSetting.goesThePath": "The screens and buttons you use, in order",
   "ui.usageSetting.goesTheKind": "The theme, the names of the AI models and the kind of computer (chip, memory and screen)",
   "ui.usageSetting.goesTheWork": "How many tasks the agents do and the errors that show up",
+  "core.realtime.vocabulary": "Vocabulary to recognize in speech, including outside this conversation: {terms}",
   "core.realtime.activePlace": "Current conversation place: {place}.",
   "core.realtime.apiKeyMissing": "Add an API key in Settings › You › Voice conversation first.",
   "core.realtime.geminiKeyInvalid": "Google refused the Gemini API key. Check the key in Settings › You › Voice conversation.",

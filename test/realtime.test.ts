@@ -116,6 +116,20 @@ describe('realtime voice helpers', () => {
     expect(built.systemPrompt).toContain('consulte agent_activity')
   })
 
+  it('keeps spoken names outside the conversation roster even with no history', () => {
+    const built = buildRealtimeContext({
+      agents: [makeAgent({ id: 'nova', name: 'Nova', handle: 'nova' })],
+      vocabulary: ['Tucano', 'Eco', 'Orion', '@orion', '#infra'],
+      messages: [],
+      language: 'pt',
+      recentTurns: 0,
+      maxHistoryChars: 4000,
+      agentDetail: 'compact'
+    })
+    expect(built.systemPrompt).toContain('Tucano, Eco, Orion, @orion, #infra')
+    expect(built.systemPrompt).not.toContain('@orion (Orion):')
+  })
+
   it('builds minimal localized context and excludes archived or tuca agents', () => {
     const agents = [
       makeAgent({ id: 'a1', handle: 'faro', name: 'Faro', role: 'Web search specialist', instructions: 'Uses Firecrawl' }),

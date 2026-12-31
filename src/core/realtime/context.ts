@@ -9,6 +9,7 @@ export interface BuildRealtimeContextInput {
   agents: readonly Agent[]
   messages: readonly Message[]
   language: Lang
+  vocabulary?: readonly string[]
   personName?: string
   personAbout?: string
   activePlace?: string
@@ -138,6 +139,7 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       L('core.realtime.systemPromptBase'),
       [who, about].filter(Boolean).join(' '),
       where,
+      input.vocabulary?.length ? L('core.realtime.vocabulary', { terms: input.vocabulary.join(', ') }) : '',
       L(input.inChannel ? 'core.realtime.channelAgentsHeader' : 'core.realtime.teamHeader'),
       team,
       input.describe ? placeHistory(input.messages, input.describe, input.recentTurns, Math.floor(input.maxHistoryChars / 2), input.now ?? Date.now()) : '',

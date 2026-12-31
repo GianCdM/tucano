@@ -11148,6 +11148,7 @@
   "ui.usageSetting.goesThePath": "As telas e os botões que você usa, em ordem",
   "ui.usageSetting.goesTheKind": "O tema, o nome dos modelos de IA e o tipo do seu computador (chip, memória e tela)",
   "ui.usageSetting.goesTheWork": "Quantas tarefas os agentes fazem e os erros que aparecem",
+  "core.realtime.vocabulary": "Vocabulário para reconhecer na fala, inclusive fora desta conversa: {terms}",
   "core.realtime.activePlace": "Local atual da conversa: {place}.",
   "core.realtime.apiKeyMissing": "Adicione uma chave de API em Configurações › Você › Conversa por voz primeiro.",
   "core.realtime.geminiKeyInvalid": "O Google recusou a chave de API do Gemini. Confira a chave em Configurações › Você › Conversa por voz.",

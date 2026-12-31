@@ -4628,7 +4628,14 @@ const api: Handlers = {
       { agents: visibleAgents, messages: all, conversation: (id) => db.conversation(id, ctx.person.id), message: (id) => db.message(id), canSee: (id) => !people.conversationError(ctx.person, id) },
       [...new Set([...contextAgents.map((a) => a.id), ...onRequests])]
     )
+    // Speech may name anyone the person can see, even inside a DM with a different agent.
+    const vocabulary = [...new Set([
+      'Tucano', L('core.realtime.voiceName'), 'Tuca',
+      ...visibleAgents.filter((a) => !a.archived).flatMap((a) => [a.name, `@${a.handle}`]),
+      ...db.conversations().filter((c) => c.kind === 'channel' && !c.archived && c.name !== REALTIME_CONVERSATION_NAME && !people.conversationError(ctx.person, c.id)).map((c) => `#${c.name}`)
+    ])].slice(0, 100)
     const built = buildRealtimeContext({
+      vocabulary,
       agents: contextAgents,
       messages: history,
       language: s.language,
@@ -4662,6 +4669,7 @@ const api: Handlers = {
       idleTimeoutSec: resolveIdleTimeoutSec(cfg.idleTimeoutSec),
       conversationId: convId,
       systemPrompt: built.systemPrompt,
+      vocabulary,
       recentTurns: built.recentTurns,
       tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema),
       compressionTokens: resolvedCtx.compressionTokens,

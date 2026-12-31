@@ -9,6 +9,7 @@ export interface MintSessionInput {
   systemPrompt: string
   recentTurns: RealtimeTurn[]
   tools: RealtimeToolDecl[]
+  vocabulary?: readonly string[]
   compressionTokens: number
   language?: string // the app's (ISO 639-1), for the transcript of what the person says
 }
