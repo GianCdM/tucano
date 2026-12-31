@@ -164,6 +164,32 @@ describe('realtime voice helpers', () => {
     expect(buildRealtimeContext({ agents: [], messages: [], language: 'pt', recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' }).systemPrompt).not.toContain('situação real')
   })
 
+  // Asked what Edu was doing, a call answered from a line said minutes before ("he is running the suite"),
+  // and asked what it was doing itself, it said it was working on the request. It starts knowing both, as of now.
+  it('starts a call knowing it is on the call, and what each agent is on now', () => {
+    const now = 60 * 60_000
+    const activity = [
+      { agentId: 'edu', name: 'Edu', handle: 'edu', items: [{ state: 'working' as const, request: 'Rodar a suíte do PR 1', place: 'dm', conversationId: 'dm-edu', messageId: 'x', startedAt: now - 5 * 60_000, step: 'Rodar os testes de voz' }] },
+      { agentId: 'nina', name: 'Nina', handle: 'nina', items: [{ state: 'waiting_you' as const, request: 'Resumo da semana', place: '#geral', inThread: true as const, conversationId: 'geral', messageId: 'y', startedAt: now - 30 * 60_000 }] },
+      { agentId: 'faro', name: 'Faro', handle: 'faro', items: [{ state: 'idle' as const, place: 'dm', conversationId: 'dm-faro', messageId: 'z', startedAt: now - 90 * 60_000, result: 'Achei 3 fontes.', endedAt: now - 80 * 60_000 }] },
+      { agentId: 'bia', name: 'Bia', handle: 'bia', items: [] }
+    ]
+    const pt = buildRealtimeContext({ agents: [], messages: [], language: 'pt', personName: 'Gian', activity, now, recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' })
+    expect(pt.systemPrompt).toContain('Você está numa chamada com Gian agora')
+    expect(pt.systemPrompt).toContain('consulte agent_activity antes de responder')
+    expect(pt.systemPrompt).toContain('- Edu: trabalhando em "Rodar a suíte do PR 1" (dm, há 5 min) — agora: Rodar os testes de voz')
+    expect(pt.systemPrompt).toContain('- Nina: esperando uma resposta da pessoa em "Resumo da semana" (#geral, há 30 min)')
+    expect(pt.systemPrompt).toContain('Sem trabalho em andamento agora: Faro, Bia')
+    const en = buildRealtimeContext({ agents: [], messages: [], language: 'en', personName: 'Gian', activity, now, recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' })
+    expect(en.systemPrompt).toContain('You are on a call with Gian right now')
+    expect(en.systemPrompt).toContain('- Edu: working on "Rodar a suíte do PR 1" (dm, 5 min ago) — now: Rodar os testes de voz')
+    expect(en.systemPrompt).toContain('Not working on anything now: Faro, Bia')
+    // Without what the agents are on (no one to tell), only the call itself.
+    const none = buildRealtimeContext({ agents: [], messages: [], language: 'en', personName: 'Gian', now, recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' })
+    expect(none.systemPrompt).toContain('You are on a call with Gian right now')
+    expect(none.systemPrompt).not.toContain('Not working on anything now')
+  })
+
   it('mints Gemini ephemeral token with v1alpha and falls back to v1beta on 404', async () => {
     const calls: string[] = []
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {

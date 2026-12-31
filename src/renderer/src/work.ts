@@ -45,6 +45,19 @@ export const partTitle = (s: State, d: Delegation): string => {
   return title || askedInShort(d.text)
 }
 
+// A colleague's question goes up to whoever asked for its part, not to the person.
+const waitsOnPerson = (pending: readonly Approval[]) => (m: Message): boolean => (m.run!.status === 'waiting_input' ? !m.run!.handed : pending.some((a) => a.messageId === m.id))
+
+// The same work outside a component (a voice call's watcher asks it every second): where it stands, no pictures.
+export function workOf(s: State, job: string): WorkView | undefined {
+  const replies = repliesOfJob(s, job)
+  if (!replies.length) return undefined
+  const ids = new Set(replies.map((m) => m.id))
+  const delegations = s.delegations.filter((d) => ids.has(d.originMessageId))
+  const pending = s.approvals.filter((a) => a.state === 'pending' && ids.has(a.messageId))
+  return workView({ job, replies, delegations, artifacts: [], titleOf: (d) => partTitle(s, d), waitsOnPerson: waitsOnPerson(pending) })
+}
+
 export function useWork(job: string | undefined): WorkView | undefined {
   const replies = useStore((s) => (job ? repliesOfJob(s, job) : NONE))
   const ids = useMemo(() => new Set(replies.map((m) => m.id)), [replies])
@@ -60,8 +73,7 @@ export function useWork(job: string | undefined): WorkView | undefined {
       delegations,
       artifacts,
       titleOf: (d) => titles[delegations.indexOf(d)] || askedInShort(d.text),
-      // A colleague's question goes up to whoever asked for its part, not to the person.
-      waitsOnPerson: (m) => (m.run!.status === 'waiting_input' ? !m.run!.handed : pending.some((a) => a.messageId === m.id))
+      waitsOnPerson: waitsOnPerson(pending)
     })
     // A picture done again shows once, as it is now; the ones before it are its versions.
     return view && { ...view, stages: view.stages.map((x) => (x.images.length > 1 ? { ...x, images: newestOf(x.images, artifacts) } : x)) }

@@ -3,6 +3,7 @@
 import { L, inLang, type Lang } from '../../shared/lang'
 import type { Agent, Message } from '../../shared/types'
 import type { RealtimeDispatchedRun, RealtimeTurn, VoiceAgentDetail } from '../../shared/realtime'
+import type { AgentActivity } from '../agent-activity'
 
 export interface BuildRealtimeContextInput {
   agents: readonly Agent[]
@@ -15,6 +16,8 @@ export interface BuildRealtimeContextInput {
   inChannel?: boolean
   // The requests sent by voice lately and how each stands now (voiceRequests).
   requests?: readonly VoiceRequest[]
+  // What the agents of this place and of the open requests are on as the call starts (agentActivity).
+  activity?: readonly AgentActivity[]
   // Says who wrote each message typed in this place and to whom (placeHistory). Unset: none shown.
   describe?: DescribeMessage
   now?: number
@@ -138,7 +141,9 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       L(input.inChannel ? 'core.realtime.channelAgentsHeader' : 'core.realtime.teamHeader'),
       team,
       input.describe ? placeHistory(input.messages, input.describe, input.recentTurns, Math.floor(input.maxHistoryChars / 2), input.now ?? Date.now()) : '',
-      formatRequests(input.requests ?? [], input.now ?? Date.now())
+      formatRequests(input.requests ?? [], input.now ?? Date.now()),
+      input.personName?.trim() ? L('core.realtime.onCall', { name: input.personName.trim() }) : L('core.realtime.onCallSomeone'),
+      formatActivity(input.activity ?? [], input.now ?? Date.now())
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -203,4 +208,24 @@ function formatRequests(requests: readonly VoiceRequest[], now: number): string 
     })
   })
   return [L('core.realtime.requestsHeader'), ...lines].join('\n')
+}
+
+// What each agent is on as the call starts, newer than any line said before in the conversation: asked what
+// one was doing, a call answered from what was said minutes earlier. The busy ones a line each, the rest by name.
+function formatActivity(activity: readonly AgentActivity[], now: number): string {
+  if (!activity.length) return ''
+  const lines: string[] = []
+  const free: string[] = []
+  for (const a of activity) {
+    const open = a.items.filter((i) => i.state === 'working' || i.state === 'waiting_you' || i.state === 'waiting_approval')
+    if (!open.length) free.push(a.name)
+    for (const i of open) {
+      const request = i.request ? `"${oneLine(i.request, 100)}"` : L('core.realtime.activity.aRequest')
+      const doing = L(i.state === 'working' ? 'core.realtime.activity.working' : i.state === 'waiting_you' ? 'core.realtime.activity.waitingYou' : 'core.realtime.activity.waitingApproval', { request })
+      const step = i.step ? L('core.realtime.activity.step', { step: oneLine(i.step, 100) }) : ''
+      lines.push(`${L('core.realtime.activity.line', { name: a.name, doing, where: i.place, ago: agoText(now - i.startedAt) })}${step}`)
+    }
+  }
+  if (free.length) lines.push(L('core.realtime.activity.free', { names: free.join(', ') }))
+  return [L('core.realtime.activityHeader'), ...lines].join('\n')
 }

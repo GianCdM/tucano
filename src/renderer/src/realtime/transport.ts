@@ -16,6 +16,7 @@ export interface RealtimeTransport {
   connect(grant: RealtimeSessionGrant, onEvent: (e: RealtimeEvent) => void): Promise<void>
   setMuted(muted: boolean): void
   sendToolResult(callId: string, result: unknown): void
-  injectNote(text: string): void
+  injectNote(text: string, opts?: { quiet?: boolean }): void
+  setIdleTimeout(ms: number): void
   disconnect(reason?: string): void
 }

@@ -1,0 +1,175 @@
+// What a call does while it waits on a request it sent: silence doesn't end it before the 2-minute
+// heads-up can be said, it concludes only when the request's work is over (not on the first reply on the
+// way), and Eco hears quietly what the agent is on now, without being cut off mid-sentence.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../src/renderer/src/store', () => ({
+  useStore: () => undefined,
+  isMine: () => false,
+  personName: () => 'User',
+  navigate: vi.fn(),
+  setTab: vi.fn(),
+  realtimeStart: vi.fn(),
+  realtimeRecordTurn: vi.fn(),
+  realtimeCallTool: vi.fn(),
+  toast: vi.fn()
+}))
+vi.mock('../src/renderer/src/voice', () => ({ canRecord: () => true }))
+
+import { activityNotes, AGENT_SLOW_MS, checkPending, idleLimitMs, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
+import { GeminiWebSocketTransport } from '../src/renderer/src/realtime/gemini-ws'
+import type { Message } from '../src/shared/types'
+
+type Inner = {
+  ws: { readyState: number; send: (s: string) => void } | null
+  closed: boolean
+  idleTimeoutMs: number
+  resetIdleTimer: () => void
+  disconnect: (reason?: string) => void
+}
+
+function liveTransport(idleMs: number): { t: GeminiWebSocketTransport; inner: Inner; sent: unknown[]; ended: string[] } {
+  const t = new GeminiWebSocketTransport()
+  const inner = t as unknown as Inner
+  const sent: unknown[] = []
+  const ended: string[] = []
+  inner.ws = { readyState: WebSocket.OPEN, send: (s) => sent.push(JSON.parse(s)) }
+  inner.closed = false
+  inner.idleTimeoutMs = idleMs
+  inner.disconnect = (reason) => {
+    inner.closed = true
+    ended.push(reason ?? 'user')
+  }
+  return { t, inner, sent, ended }
+}
+
+describe('silence while a request is open', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('waits 3 minutes with a request open, and the usual time without one', () => {
+    expect(VOICE_REQUEST_IDLE_MS).toBe(180_000)
+    expect(idleLimitMs(60_000, false)).toBe(60_000)
+    expect(idleLimitMs(60_000, true)).toBe(180_000)
+    // Someone who set a longer silence keeps theirs.
+    expect(idleLimitMs(300_000, true)).toBe(300_000)
+  })
+
+  // The 2-minute heads-up is due 2 minutes after the request went, and the request goes right after the person spoke.
+  it('says the 2-minute heads-up before silence can end the call', () => {
+    expect(AGENT_SLOW_MS).toBeLessThan(VOICE_REQUEST_IDLE_MS)
+    const { t, inner, ended } = liveTransport(60_000)
+    inner.resetIdleTimer() // the person asked for something
+    t.setIdleTimeout(idleLimitMs(60_000, true)) // the request went out
+    vi.advanceTimersByTime(AGENT_SLOW_MS)
+    expect(ended).toEqual([]) // still on when the heads-up is due
+    t.injectNote('[Agent update] Nina is still working…') // the heads-up: Eco speaks, the silence starts over
+    vi.advanceTimersByTime(VOICE_REQUEST_IDLE_MS - 1)
+    expect(ended).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(ended).toEqual(['idle'])
+  })
+
+  it('counts a new limit from the last thing heard, not from when it changed', () => {
+    const { t, inner, ended } = liveTransport(VOICE_REQUEST_IDLE_MS)
+    inner.resetIdleTimer()
+    vi.advanceTimersByTime(90_000)
+    t.setIdleTimeout(60_000) // the request ended 90 s into a silence: 60 s are already up
+    vi.advanceTimersByTime(0)
+    expect(ended).toEqual(['idle'])
+  })
+
+  it('without a request, a call still ends after the usual silence', () => {
+    const { inner, ended } = liveTransport(60_000)
+    inner.resetIdleTimer()
+    vi.advanceTimersByTime(60_000)
+    expect(ended).toEqual(['idle'])
+  })
+
+  it('a quiet note neither makes Eco speak nor keeps the call on', () => {
+    const { t, inner, sent, ended } = liveTransport(60_000)
+    inner.resetIdleTimer()
+    vi.advanceTimersByTime(50_000)
+    t.injectNote('[Activity now] Nina: writing the summary', { quiet: true })
+    expect(sent.at(-1)).toEqual({ clientContent: { turns: [{ role: 'user', parts: [{ text: '[Activity now] Nina: writing the summary' }] }], turnComplete: false } })
+    vi.advanceTimersByTime(10_000)
+    expect(ended).toEqual(['idle'])
+  })
+})
+
+describe('a request concludes when its work does', () => {
+  const p: PendingAgentRun = { messageId: 'req', conversationId: 'dm-nina', targetName: 'Nina', agentId: 'nina', agentName: 'Nina', dispatchedAt: 1_000 }
+  const name = (id: string): string | undefined => (id === 'nina' ? 'Nina' : undefined)
+  const reply = (id: string, text: string, status: string, at: number): Message => ({ id, conversationId: 'dm-nina', author: { kind: 'agent', id: 'nina' }, text, at, run: { status, job: 'req', replyTo: 'req' } as unknown as Message['run'] })
+
+  it('tells a reply on the way as progress and keeps waiting, then tells the end once the work is over', () => {
+    const notified = new Set<string>()
+    const first = { 'dm-nina': [reply('r1', 'Vou pedir ao Edu os números.', 'done', 30_000)] }
+    // Its reply ended, but the work it set off goes on (a colleague's part, a command left running).
+    let step = checkPending([p], first, name, 31_000, notified, () => 'working')
+    expect(step.notes).toEqual([expect.stringContaining('Nina said on the way: Vou pedir ao Edu os números.')])
+    expect(step.notes[0]).toContain('not finished')
+    expect(step.remaining).toHaveLength(1)
+    // Said once.
+    expect(checkPending(step.remaining, first, name, 32_000, notified, () => 'working').notes).toEqual([])
+    // The 2-minute heads-up still comes while the work goes on.
+    step = checkPending(step.remaining, first, name, 1_000 + AGENT_SLOW_MS, notified, () => 'working')
+    expect(step.notes).toEqual([expect.stringContaining('Nina is still working on the request in Nina')])
+    // Now it is over: the last reply is the answer.
+    const both = { 'dm-nina': [...first['dm-nina'], reply('r2', 'Os números: 42.', 'done', 200_000)] }
+    step = checkPending(step.remaining, both, name, 201_000, notified, () => 'done')
+    expect(step.notes).toEqual([expect.stringContaining('Nina finished in Nina: Os números: 42.')])
+    expect(step.remaining).toEqual([])
+  })
+
+  it('a question keeps the request open: after the answer, its end is still told', () => {
+    const notified = new Set<string>()
+    const asked = { 'dm-nina': [reply('r1', 'Qual mês?', 'waiting_input', 30_000)] }
+    let step = checkPending([p], asked, name, 31_000, notified, () => 'waiting')
+    expect(step.notes).toEqual([expect.stringContaining('Nina asked a question: Qual mês?')])
+    expect(step.remaining).toHaveLength(1)
+    const answered = { 'dm-nina': [...asked['dm-nina'], reply('r2', 'Dezembro: 42.', 'done', 90_000)] }
+    step = checkPending(step.remaining, answered, name, 91_000, notified, () => 'done')
+    expect(step.notes).toEqual([expect.stringContaining('Nina finished in Nina: Dezembro: 42.')])
+    expect(step.remaining).toEqual([])
+  })
+
+  it('tells a failure as the end', () => {
+    const notified = new Set<string>()
+    const failed = { 'dm-nina': [{ ...reply('r1', '', 'failed', 30_000), run: { status: 'failed', job: 'req', error: 'Sem acesso.' } as unknown as Message['run'] }] }
+    const step = checkPending([p], failed, name, 31_000, notified, () => 'failed')
+    expect(step.notes).toEqual([expect.stringContaining('Nina ran into an error: Sem acesso.')])
+    expect(step.remaining).toEqual([])
+  })
+
+  it('asks the work of the job the reply says, the request itself by default', () => {
+    const asked: string[] = []
+    const onJob = { 'dm-nina': [{ ...reply('r1', 'ok', 'done', 30_000), run: { status: 'done', job: 'other' } as unknown as Message['run'] }] }
+    checkPending([p], onJob, name, 31_000, new Set(), (job) => (asked.push(job), 'working'))
+    expect(asked).toEqual(['other'])
+  })
+})
+
+describe('what Eco hears of the work going on', () => {
+  const p: PendingAgentRun = { messageId: 'req', conversationId: 'dm-nina', targetName: 'Nina', agentId: 'nina', agentName: 'Nina', dispatchedAt: 0 }
+
+  it('tells a change once, no more than every 30 s, and nothing while it stays the same', () => {
+    const told = new Map<string, { line: string; at: number }>()
+    let line: string | undefined = 'Nina: Ler a planilha'
+    const now = (ms: number): string[] => activityNotes([p], () => line, told, ms)
+    expect(now(5_000)).toEqual([expect.stringContaining('Nina: Ler a planilha')])
+    expect(now(6_000)).toEqual([])
+    line = 'Nina: Escrever o resumo'
+    expect(now(20_000)).toEqual([]) // too soon after the last one
+    expect(now(35_000)).toEqual([expect.stringContaining('Nina: Escrever o resumo')])
+    expect(now(80_000)).toEqual([])
+    line = undefined // nothing to tell (not started, or over)
+    expect(now(200_000)).toEqual([])
+  })
+
+  it('says it is the state now and that it is not to be answered aloud', () => {
+    const [note] = activityNotes([p], () => 'Nina: Ler a planilha', new Map(), 0)
+    expect(note).toMatch(/^\[Activity now\]/)
+    expect(note).toContain('do not reply')
+  })
+})

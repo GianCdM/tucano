@@ -6,7 +6,8 @@ import { DEFAULT_REALTIME_PROVIDER, type RealtimeDispatchedRun } from '../../../
 import type { Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
 import { spanOf } from '../routine-runs'
-import { isMine, navigate, personName, realtimeCallTool, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
+import { getState, isMine, navigate, personName, realtimeCallTool, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
+import { workNow, workOf } from '../work'
 import { callControls, callPhase, clearCall, publishCall, startCall, useCall, type CallPhase, type CallView } from '../voice-call'
 import { canRecord } from '../voice'
 import { Icon } from './ui'
@@ -63,15 +64,31 @@ export function waitingNote(p: PendingAgentRun, started: boolean, now: number): 
   return null
 }
 
+// How long a call stays on in silence while a request it sent is still open: past the 2-minute heads-up
+// (AGENT_SLOW_MS), so that is said before the call can end; after it, the result comes as the app's usual
+// notification. Kept short: an open session is billed for as long as it is on.
+export const VOICE_REQUEST_IDLE_MS = 180_000
+export const idleLimitMs = (baseMs: number, open: boolean): number => (open ? Math.max(baseMs, VOICE_REQUEST_IDLE_MS) : baseMs)
+
+// Where the work a request set off stands (src/shared/work-view.ts, as its card shows it), or nothing
+// while no reply of it is here.
+export type WorkState = 'working' | 'waiting' | 'done' | 'stopped' | 'failed'
+const OVER: readonly (WorkState | undefined)[] = ['done', 'stopped', 'failed']
+
 // One look at the requests a call waits on: what Eco is told now, and which are still waited on. Agents
 // answer a channel request in its thread, a DM one right below it; both are in the conversation's messages.
 // `notified` keeps the replies already told, so one is said once.
+// A request is over when the work it set off is (its job: src/core/jobs.ts), never on how a reply reads: a
+// reply that ended while a colleague's part or a command it left running goes on is said as progress, and
+// the request is still waited on. `work` says where a job stands; a reply that names no job is the
+// request's answer when it ends (as before jobs).
 export function checkPending(
   pending: readonly PendingAgentRun[],
   messages: Readonly<Record<string, readonly Message[] | undefined>>,
   agentName: (id: string) => string | undefined,
   now: number,
-  notified: Set<string>
+  notified: Set<string>,
+  work: (job: string) => WorkState | undefined = () => undefined
 ): { remaining: PendingAgentRun[]; notes: string[]; changed: boolean } {
   const remaining: PendingAgentRun[] = []
   const notes: string[] = []
@@ -80,31 +97,67 @@ export function checkPending(
     const theirs = (messages[p.conversationId] ?? []).filter(
       (m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && m.at >= p.dispatchedAt - 2000
     )
-    const reply = theirs.find((m) => !notified.has(m.id) && (m.run ? m.run.status !== 'working' : m.text.trim().length > 0))
-    if (!reply) {
-      const due = waitingNote(p, theirs.length > 0, now)
-      if (due) {
-        changed = true
-        notes.push(due.note)
-        remaining.push({ ...p, told: due.told })
-      } else remaining.push(p)
+    const ended = theirs.filter((m) => (m.run ? m.run.status !== 'working' : m.text.trim().length > 0))
+    const job = theirs.find((m) => m.run?.job)?.run?.job
+    const state = job ? work(job) : undefined
+    const over = ended.length > 0 && (job ? OVER.includes(state) : true)
+    const fresh = ended.filter((m) => !notified.has(m.id))
+    const nameOf = (m: Message): string => (m.author.kind === 'agent' && agentName(m.author.id)) || p.agentName || p.targetName
+    if (over) {
+      // The last reply is the answer; the ones before it were on the way.
+      const reply = ended.at(-1)!
+      for (const m of ended) notified.add(m.id)
+      changed = true
+      notes.push(endNote(reply, nameOf(reply), p.targetName))
       continue
     }
-    changed = true
-    notified.add(reply.id)
-    const who = (reply.author.kind === 'agent' && agentName(reply.author.id)) || p.agentName || p.targetName
-    const status = reply.run?.status ?? 'done'
-    if (status === 'waiting_approval') {
-      notes.push(`[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`)
-    } else if (status === 'waiting_input') {
-      notes.push(`[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`)
-    } else if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') {
-      notes.push(`[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`)
-    } else {
-      notes.push(`[Agent update] ${who} finished in ${p.targetName}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`)
+    let next = p
+    for (const m of fresh) {
+      notified.add(m.id)
+      changed = true
+      const st = m.run?.status
+      if (st === 'waiting_approval' || st === 'waiting_input' || st === 'failed' || st === 'interrupted' || st === 'limit_reached') notes.push(endNote(m, nameOf(m), p.targetName))
+      else if (m.text.trim()) notes.push(`[Agent update] ${nameOf(m)} said on the way: ${trimForVoice(m.text, 260)}. The request is not finished yet: say only this much, and do not say it is done.`)
     }
+    const due = waitingNote(next, theirs.length > 0, now)
+    if (due) {
+      changed = true
+      notes.push(due.note)
+      next = { ...next, told: due.told }
+    }
+    remaining.push(next)
   }
   return { remaining, notes, changed }
+}
+
+function endNote(reply: Message, who: string, where: string): string {
+  const status = reply.run?.status ?? 'done'
+  if (status === 'waiting_approval') return `[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`
+  if (status === 'waiting_input') return `[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`
+  if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') return `[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`
+  return `[Agent update] ${who} finished in ${where}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`
+}
+
+// What the agents on the call's requests are on now, told to Eco quietly as it changes (at most every
+// ACTIVITY_EVERY_MS for each request), so a question about it is answered from now and not from what was
+// said minutes ago. `lineOf` says it as the work's card does; nothing while there is nothing to say.
+export const ACTIVITY_EVERY_MS = 30_000
+export function activityNotes(
+  pending: readonly PendingAgentRun[],
+  lineOf: (p: PendingAgentRun) => string | undefined,
+  told: Map<string, { line: string; at: number }>,
+  now: number
+): string[] {
+  const notes: string[] = []
+  for (const p of pending) {
+    const line = lineOf(p)
+    const key = `${p.messageId}:${p.agentId ?? ''}`
+    const had = told.get(key)
+    if (!line || had?.line === line || (had && now - had.at < ACTIVITY_EVERY_MS)) continue
+    told.set(key, { line, at: now })
+    notes.push(`[Activity now] ${trimForVoice(line, 200)}. This is what the agent is doing at this moment, for when the user asks; do not reply to this note.`)
+  }
+  return notes
 }
 
 const formatClock = (seconds: number): string => {
@@ -160,6 +213,8 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const sessionIdRef = useRef<string>(newVoiceSessionId())
   const pendingRunsRef = useRef<PendingAgentRun[]>([])
   const notifiedMsgsRef = useRef<Set<string>>(new Set())
+  const activityToldRef = useRef(new Map<string, { line: string; at: number }>())
+  const baseIdleMsRef = useRef(60_000)
   const endingByAssistantRef = useRef(false)
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const nextIdRef = useRef(1)
@@ -253,6 +308,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     transportRef.current = null
     pendingRunsRef.current = []
     notifiedMsgsRef.current.clear()
+    activityToldRef.current.clear()
     setPendingRuns([])
     setError('')
     setReason(undefined)
@@ -263,6 +319,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     setState('connecting')
     try {
       const grant = await realtimeStart(conversationId)
+      baseIdleMsRef.current = grant.idleTimeoutSec * 1000
       // Requests an earlier call sent that are still open: waited on here too, so their end is told.
       pendingRunsRef.current = (grant.openRequests ?? []).map(({ at, ...run }) => ({ ...run, dispatchedAt: at }))
       setPendingRuns(pendingRunsRef.current)
@@ -296,13 +353,33 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   // Watch store messages for async agent replies dispatched during this voice session.
   useEffect(() => {
     if (state === 'closed' || pendingRunsRef.current.length === 0) return
-    const step = checkPending(pendingRunsRef.current, messages, (id) => agents.find((a) => a.id === id)?.name, Date.now(), notifiedMsgsRef.current)
+    const s = getState()
+    const nameOf = (id: string): string | undefined => agents.find((a) => a.id === id)?.name
+    const step = checkPending(pendingRunsRef.current, messages, nameOf, Date.now(), notifiedMsgsRef.current, (job) => workOf(s, job)?.state)
     for (const note of step.notes) transportRef.current?.injectNote(note)
     if (step.changed) {
       pendingRunsRef.current = step.remaining
       setPendingRuns(step.remaining)
     }
+    // Told quietly, and only while Eco isn't speaking: a note sent then would cut it off.
+    if (state !== 'listening') return
+    const lineOf = (p: PendingAgentRun): string | undefined => {
+      const job = (messages[p.conversationId] ?? []).find((m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && m.at >= p.dispatchedAt - 2000 && m.run?.job)?.run?.job
+      const w = job ? workOf(s, job) : undefined
+      if (w?.state !== 'working') return undefined
+      const who = (p.agentId && nameOf(p.agentId)) || p.agentName || p.targetName
+      const line = workNow(s, w)
+      return line.startsWith(who) ? line : `${who}: ${line}`
+    }
+    for (const note of activityNotes(pendingRunsRef.current, lineOf, activityToldRef.current, Date.now())) transportRef.current?.injectNote(note, { quiet: true })
   }, [agents, messages, state, elapsedSec]) // elapsedSec: re-checks the waits every second of the call
+
+  // Silence with a request open waits longer, so the 2-minute heads-up is said before the call can end.
+  const waiting = pendingRuns.length > 0
+  useEffect(() => {
+    if (state === 'connecting' || state === 'closed') return
+    transportRef.current?.setIdleTimeout(idleLimitMs(baseIdleMsRef.current, waiting))
+  }, [state, waiting])
 
   const hangUp = useCallback(
     (why = 'user') => {
@@ -608,10 +685,13 @@ function VoiceCallSession({ callKey, conversationId }: { callKey: number; conver
   // saying how long it was. A failure stays on the bar, with what went wrong and a way to settings.
   const elapsedRef = useRef(0)
   elapsedRef.current = elapsedSec
+  const waitsRef = useRef(false)
+  waitsRef.current = pendingRuns.length > 0
   useEffect(() => {
     if (state !== 'closed' || error) return
     const time = formatClock(elapsedRef.current)
-    toast(reason === 'idle' ? L('ui.voiceCall.endedBySilence', { time }) : L('ui.voiceCall.ended', { time }))
+    // Ended on silence with a request still open: its result comes as the app's notification.
+    toast(reason === 'idle' ? L(waitsRef.current ? 'ui.voiceCall.endedBySilenceWaiting' : 'ui.voiceCall.endedBySilence', { time }) : L('ui.voiceCall.ended', { time }))
     clearCall()
   }, [error, reason, state])
   return null

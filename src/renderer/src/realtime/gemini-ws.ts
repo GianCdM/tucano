@@ -78,6 +78,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private setupDone = false
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private idleTimeoutMs = 60_000
+  private lastHeardAt = 0 // the last thing said either way: the silence counts from it
   private onEvent: ((e: RealtimeEvent) => void) | null = null
   private lastInputText = ''
   private lastOutputText = ''
@@ -362,11 +363,25 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   }
 
   private resetIdleTimer(): void {
+    this.lastHeardAt = Date.now()
+    this.armIdleTimer(this.idleTimeoutMs)
+  }
+
+  private armIdleTimer(ms: number): void {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     if (this.closed || this.idleTimeoutMs <= 0) return
     this.idleTimer = setTimeout(() => {
       if (!this.closed) this.disconnect('idle')
-    }, this.idleTimeoutMs)
+    }, ms)
+  }
+
+  // A request open waits longer in silence than a call with nothing going on. The new limit counts from the
+  // last thing heard: a request that ended 90 s into a silence doesn't buy the call another minute.
+  setIdleTimeout(ms: number): void {
+    if (ms === this.idleTimeoutMs) return
+    this.idleTimeoutMs = ms
+    if (!this.idleTimer) return
+    this.armIdleTimer(Math.max(0, this.lastHeardAt + ms - Date.now()))
   }
 
   setMuted(muted: boolean): void {
@@ -386,14 +401,16 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     )
   }
 
-  injectNote(text: string): void {
+  // quiet: added to what Eco knows without a turn of its own (turnComplete false, as the history sent at the
+  // start), so it says nothing; and it isn't anyone speaking, so the silence goes on counting.
+  injectNote(text: string, opts?: { quiet?: boolean }): void {
     if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
-    this.resetIdleTimer()
+    if (!opts?.quiet) this.resetIdleTimer()
     this.ws.send(
       JSON.stringify({
         clientContent: {
           turns: [{ role: 'user', parts: [{ text }] }],
-          turnComplete: true
+          turnComplete: !opts?.quiet
         }
       })
     )

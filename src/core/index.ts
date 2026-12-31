@@ -4612,6 +4612,13 @@ const api: Handlers = {
     const openRequests = recentRequests
       .filter((r) => r.state === 'working' || (r.state === 'not_started' && now - r.at < 10 * 60_000))
       .map(({ messageId, conversationId, targetName, agentId, agentName, at }) => ({ messageId, conversationId, targetName, ...(agentId ? { agentId } : {}), ...(agentName ? { agentName } : {}), at }))
+    // What the agents here and on the open requests are on as the call starts: asked what one was doing, a call
+    // answered from a line said minutes before.
+    const onRequests = openRequests.flatMap((r) => (r.agentId ? [r.agentId] : []))
+    const activity = agentActivity(
+      { agents: visibleAgents, messages: all, conversation: (id) => db.conversation(id, ctx.person.id), message: (id) => db.message(id), canSee: (id) => !people.conversationError(ctx.person, id) },
+      [...new Set([...contextAgents.map((a) => a.id), ...onRequests])]
+    )
     const built = buildRealtimeContext({
       agents: contextAgents,
       messages: history,
@@ -4621,6 +4628,7 @@ const api: Handlers = {
       activePlace,
       inChannel,
       requests: recentRequests,
+      activity,
       describe: (m) => {
         if (m.author.kind === 'agent') {
           const id = m.author.id
