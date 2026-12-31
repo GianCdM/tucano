@@ -65,9 +65,10 @@ describe('realtime voice helpers', () => {
     expect(geminiDefault.recentTurns).toBe(6)
     expect(geminiDefault.agentDetail).toBe('compact')
 
+    // Compact for OpenAI too: every reply is billed on the whole context.
     const openaiDefault = resolveVoiceContext('openai')
-    expect(openaiDefault.preset).toBe('balanced')
-    expect(openaiDefault.recentTurns).toBe(12)
+    expect(openaiDefault.preset).toBe('compact')
+    expect(openaiDefault.recentTurns).toBe(6)
 
     const extended = resolveVoiceContext('gemini', { contextPreset: 'extended', recentTurns: 30, compressionTokens: 500 })
     expect(extended.preset).toBe('extended')
@@ -297,7 +298,7 @@ describe('realtime RPC integration in core', () => {
     expect(initial.provider).toBe('gemini')
     expect(initial.keys.gemini).toBe(false)
     expect(initial.providers.gemini.contextPreset).toBe('compact')
-    expect(initial.providers.openai.contextPreset).toBe('balanced')
+    expect(initial.providers.openai.contextPreset).toBe('compact')
 
     // Missing key fails cleanly
     await expect(client.call('realtimeStart', {})).rejects.toThrow()
@@ -318,7 +319,7 @@ describe('realtime RPC integration in core', () => {
     expect(configured.keys.gemini).toBe(true)
     expect(configured.idleTimeoutSec).toBe(90)
     expect(configured.providers.gemini.contextPreset).toBe('balanced')
-    expect(configured.providers.openai.contextPreset).toBe('balanced')
+    expect(configured.providers.openai.contextPreset).toBe('compact')
 
     // Verify raw API key never appears in settings snapshot
     const snap = await client.call<Snapshot>('snapshot')

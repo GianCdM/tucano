@@ -50,10 +50,11 @@ export const REALTIME_PROVIDER_DEFAULTS: Record<
     defaultPreset: 'compact',
     supported: true
   },
+  // The cheapest of the current generation; compact like Gemini, as every turn is billed on the context.
   openai: {
-    defaultModel: 'gpt-realtime-mini',
-    defaultPreset: 'balanced',
-    supported: false
+    defaultModel: 'gpt-realtime-2.1-mini',
+    defaultPreset: 'compact',
+    supported: true
   }
 }
 
@@ -61,7 +62,7 @@ export const REALTIME_PROVIDER_DEFAULTS: Record<
 // one of these saved means no choice: it follows the default, as the current default saved does.
 export const PAST_DEFAULT_MODELS: Record<RealtimeProviderId, readonly string[]> = {
   gemini: ['gemini-2.5-flash-native-audio-preview-12-2025'],
-  openai: []
+  openai: ['gpt-realtime-mini']
 }
 
 // The model the person picked, or undefined to use the default.
@@ -86,6 +87,7 @@ export interface RealtimeOptions {
   models: VoiceModelOption[]
   voices: VoiceOption[]
   listed: { models: boolean; voices: boolean }
+  error?: string // why the provider couldn't be asked, when the person can act on it (a key refused, no credit)
 }
 
 // When the provider can't be asked (no key yet, offline, refused): what its documentation lists. Gemini's
@@ -105,8 +107,14 @@ export const BASIC_REALTIME_OPTIONS: Record<RealtimeProviderId, { models: string
       ['Zubenelgenubi', 'casual'], ['Vindemiatrix', 'gentle'], ['Sadachbia', 'lively'], ['Sadaltager', 'knowledgeable'], ['Sulafat', 'warm']
     ])
   },
-  openai: { models: ['gpt-realtime-mini'], voices: [] }
+  // OpenAI has no voice list to ask: its documentation's, marin and cedar (the ones it recommends) first.
+  openai: {
+    models: ['gpt-realtime-2.1-mini', 'gpt-realtime-2.1', 'gpt-realtime-1.5'],
+    voices: ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'].map((id) => ({ id, name: id }))
+  }
 }
+// The voice an OpenAI call speaks with when none is picked (the API's own default is alloy).
+export const OPENAI_DEFAULT_VOICE = 'marin'
 
 // The basic lists as options: the recommended model first.
 export function basicRealtimeOptions(provider: RealtimeProviderId): RealtimeOptions {

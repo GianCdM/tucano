@@ -13,15 +13,18 @@ import {
   type VoiceProviderSettings
 } from '../../shared/realtime'
 import { geminiProvider } from './gemini'
+import { openaiProvider } from './openai'
 import type { RealtimeProvider } from './provider'
 
 export { buildRealtimeContext, requestState, selectRecentTurns, type VoiceRequest } from './context'
 export { geminiProvider } from './gemini'
+export { openaiProvider } from './openai'
 export { buildRealtimeTools, VOICE_MCP_TOOLS } from './tools'
 export type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'
 
 const PROVIDERS: Partial<Record<RealtimeProviderId, RealtimeProvider>> = {
-  gemini: geminiProvider
+  gemini: geminiProvider,
+  openai: openaiProvider
 }
 
 export const realtimeSecret = (provider: RealtimeProviderId): string => `realtime:${provider}:apiKey`

@@ -10,6 +10,7 @@ export interface MintSessionInput {
   recentTurns: RealtimeTurn[]
   tools: RealtimeToolDecl[]
   compressionTokens: number
+  language?: string // the app's (ISO 639-1), for the transcript of what the person says
 }
 
 export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>

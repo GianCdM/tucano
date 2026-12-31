@@ -4664,7 +4664,8 @@ const api: Handlers = {
       systemPrompt: built.systemPrompt,
       recentTurns: built.recentTurns,
       tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema),
-      compressionTokens: resolvedCtx.compressionTokens
+      compressionTokens: resolvedCtx.compressionTokens,
+      ...(/^[a-z]{2}$/.test(s.language ?? '') ? { language: s.language } : {})
     })
     return { ...session, openRequests }
   },
