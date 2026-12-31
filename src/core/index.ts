@@ -5823,7 +5823,11 @@ function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolRe
   }), 'realtimeRelayToTuca')
   return {
     ok: true,
-    output: { status: 'dispatched', target: who.name },
+    output: {
+      status: 'dispatched',
+      target: who.name,
+      spoken: L(asked ? 'core.realtime.relayAnswerSent' : 'core.realtime.relayRequestSent')
+    },
     // This call already waits for that job while Tuca is asking a follow-up.
     ...(asked ? {} : { dispatched: [{ messageId: id, conversationId: tuca.conversationId, targetName: who.name, agentId: who.id, agentName: who.name, relay: true }] })
   }

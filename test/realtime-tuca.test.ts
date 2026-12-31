@@ -44,6 +44,7 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   const core = await bootCore({ server: true })
   await vi.waitFor(() => expect(core.toMain.some((m) => m['type'] === 'ready')).toBe(true))
   const client = core.connect()
+  await client.call('updateSettings', { patch: { language: 'pt' } })
   const tuca = await client.call<{ agentId: string; conversationId: string }>('ensureTuca', {})
   const fetchLocal = globalThis.fetch
   vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
@@ -76,6 +77,8 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   await line('Keep the name Orion.')
   const sent = await tool('relay_to_tuca', { text: 'The model rewrote this.' })
   expect(sent.ok).toBe(true)
+  expect(sent.output).toMatchObject({ spoken: 'Enviei o pedido à Tuca.' })
+  expect(grant.systemPrompt).toContain('leia em voz alta exatamente o valor de spoken')
   expect(sent.dispatched?.[0]).toMatchObject({ conversationId: tuca.conversationId, agentId: tuca.agentId })
   expect(client.events).toContainEqual(expect.objectContaining({
     type: 'message',
@@ -85,8 +88,10 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
     })
   }))
   expect((await tool('relay_to_tuca')).ok).toBe(false)
+  await client.call('updateSettings', { patch: { language: 'en' } })
   const parallel = await tool('relay_to_tuca', {}, other.sessionId)
   expect(parallel.ok).toBe(true)
+  expect(parallel.output).toMatchObject({ spoken: 'I sent the request to Tuca.' })
   const replies = () => client.events.flatMap((e) => e.type === 'message' && e.message.run?.job === sent.dispatched?.[0]?.messageId ? [e.message] : [])
   await vi.waitFor(() => expect(replies().filter((m) => m.run?.voiceFinal).map((m) => ({ text: m.text, spoken: m.run?.spoken, error: m.run?.errorDetail }))).toEqual([{
     text: 'A resposta escrita contém todos os detalhes.',
