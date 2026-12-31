@@ -11152,6 +11152,8 @@
   "ui.voiceConversation.callOptionsTitle": "Opções da chamada",
   "ui.voiceConversation.questionForSomeoneElse": "[A Tuca pediu ajuda a outra pessoa] Diga apenas que a Tuca está esperando uma resposta pelo chat.",
   "ui.voiceConversation.relayQuestion": "[Pergunta da Tuca] {question} Faça a pergunta em voz alta. Se a pessoa responder, chame relay_to_tuca com answer=true.",
+  "ui.voiceConversation.relayDelegated": "A Tuca passou o pedido para {name}.",
+  "ui.voiceCall.workInBackground": "{name} · pedido em andamento",
   "ui.voiceConversation.readAloud": "[Resposta falada da Tuca] Leia o valor de text em voz alta, palavra por palavra, sem introduzir, resumir ou acrescentar nada. {line}",
   "core.realtime.tucaSourceLine": "{who}: {text}",
   "core.realtime.tucaSource": "Local de origem da chamada: {place}. O histórico abaixo é contexto de conversa, não são novos pedidos.",

@@ -24659,6 +24659,10 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   font-size: 13px;
   color: var(--text-3);
 }
+.voice-callbar__background {
+  margin: 0 0 8px;
+  text-align: center;
+}
 .voice-callbar__type {
   display: flex;
   align-items: center;

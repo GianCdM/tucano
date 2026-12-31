@@ -11152,6 +11152,8 @@
   "ui.voiceConversation.callOptionsTitle": "Call options",
   "ui.voiceConversation.questionForSomeoneElse": "[Tuca asked someone else] Say only that Tuca is waiting for a reply in chat.",
   "ui.voiceConversation.relayQuestion": "[Question from Tuca] {question} Ask it aloud. If the person answers, call relay_to_tuca with answer=true.",
+  "ui.voiceConversation.relayDelegated": "Tuca asked {name} to take care of this.",
+  "ui.voiceCall.workInBackground": "{name} · request in progress",
   "ui.voiceConversation.readAloud": "[Spoken reply from Tuca] Read the text value aloud verbatim without introducing, summarizing, or adding anything. {line}",
   "core.realtime.tucaSourceLine": "{who}: {text}",
   "core.realtime.tucaSource": "The call started in {place}. The history below is conversation context, not new requests.",

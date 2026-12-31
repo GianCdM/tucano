@@ -96,7 +96,17 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
     const state = await client.call<Snapshot>('snapshot')
     throw new Error(JSON.stringify({ source: fixture.sawSource, retries: replies().map((m) => [m.text, m.run?.status, m.run?.error, m.run?.errorDetail, m.run?.delegations?.length]), delegations: state.delegations?.map((d) => [d.state, d.asking, d.blocked, d.told]) }), { cause: err })
   })
-  expect(replies().some((m) => m.run?.delegations?.length && m.threadId === sent.dispatched?.[0]?.messageId)).toBe(true)
+  const job = sent.dispatched?.[0]?.messageId
+  const handoffAt = client.events.findIndex((e) => e.type === 'delegations' && e.delegations?.some((d) =>
+    d.from === tuca.agentId && d.to === executor.id && d.originThreadId === job && d.state === 'open'
+  ))
+  const finishedAt = client.events.findIndex((e) => e.type === 'message' && e.message.run?.voiceFinal && e.message.threadId === job)
+  expect(handoffAt).toBeGreaterThanOrEqual(0)
+  expect(finishedAt).toBeGreaterThan(handoffAt)
+  expect(replies().some((m) => m.run?.delegations?.length && m.threadId === job)).toBe(true)
+  await vi.waitFor(() => expect(core.toMain).toContainEqual(expect.objectContaining({
+    type: 'notify', kind: 'done', conversationId: tuca.conversationId, threadId: job
+  })))
   await vi.waitFor(() => {
     expect(client.events.some((e) => e.type === 'message' && e.message.run?.voiceFinal && e.message.threadId === parallel.dispatched?.[0]?.messageId)).toBe(true)
   }, { timeout: 5000 })

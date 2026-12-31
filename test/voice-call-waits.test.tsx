@@ -19,7 +19,8 @@ vi.mock('../src/renderer/src/voice', () => ({ canRecord: () => true }))
 import { activityNotes, AGENT_SLOW_MS, askedNote, checkPending, idleLimitMs, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
 import type { RealtimeEvent } from '../src/renderer/src/realtime/transport'
 import { GeminiWebSocketTransport, setupError } from '../src/renderer/src/realtime/gemini-ws'
-import type { Message } from '../src/shared/types'
+import type { Delegation, Message } from '../src/shared/types'
+import { setLang } from '../src/shared/lang'
 
 type Inner = {
   ws: { readyState: number; send: (s: string) => void } | null
@@ -142,6 +143,39 @@ describe('a request concludes when its work does', () => {
     expect(after.remaining).toEqual([])
     expect(after.notes).toEqual([expect.stringContaining('Orion sent it at seven forty-two.')])
     expect(after.notes[0]).not.toMatch(/Long written response|another job|summarize the answer/i)
+  })
+
+  it('confirms the recorded handoff once and keeps following the relay until the final reply', () => {
+    const relay = { ...p, relay: true as const }
+    const d: Delegation = {
+      id: 'hand', from: 'nina', to: 'edu', conversationId: 'dm-edu', rootId: 'task',
+      originConversationId: p.conversationId, originThreadId: p.messageId, originMessageId: 'progress',
+      requestedBy: 'person', text: 'Check the build', state: 'open', createdAt: 2_000
+    }
+    const nameOf = (id: string) => id === 'edu' ? 'Edu' : name(id)
+    const notified = new Set<string>()
+    const check = (run: PendingAgentRun, delegations: Delegation[], messages: Message[] = []) =>
+      checkPending([run], { 'dm-nina': messages }, nameOf, 130_000, notified, () => 'working', delegations)
+    setLang('en')
+    try {
+      const unrelated = { ...d, originThreadId: 'another-request' }
+      expect(check(relay, [unrelated]).notes.join()).not.toContain('Edu')
+      const during = check(relay, [d])
+      expect(during.notes).toEqual([expect.stringContaining('Tuca asked Edu to take care of this.')])
+      expect(during.remaining).toEqual([{ ...relay, delegatedTo: 'Edu' }])
+      expect(check(during.remaining[0]!, [d]).notes).toEqual([])
+      const resumed = check({ ...relay, resumedAt: 3_000 }, [{ ...d, state: 'done' }])
+      expect(resumed.notes).toEqual([])
+      expect(resumed.remaining[0]?.delegatedTo).toBe('Edu')
+
+      const final = reply('final', 'Full answer', 'done', 131_000)
+      final.run = { ...final.run!, voiceFinal: true, spoken: 'The build passed.' }
+      const complete = check(during.remaining[0]!, [d], [final])
+      expect(complete.notes).toEqual([expect.stringContaining('The build passed.')])
+      expect(complete.remaining).toEqual([])
+    } finally {
+      setLang('pt')
+    }
   })
 
   it('tells a reply on the way as progress and keeps waiting, then tells the end once the work is over', () => {

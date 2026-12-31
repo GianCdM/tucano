@@ -232,6 +232,16 @@ describe('VoiceConversation UI', () => {
       expect(typing).toContain('voice-callbar__mic is-type')
     })
 
+    it('keeps the delegated work visible while the call listens', () => {
+      setLang('pt')
+      call({ waits: [{ name: 'Edu', since: Date.now() - 300_000, background: true }] })
+      const html = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(html).toContain('voice-glow is-listen')
+      expect(html).toContain('Ouvindo')
+      expect(html).toContain('Edu · pedido em andamento')
+      expect(html).not.toContain('Aguardando')
+    })
+
     it('keeps a failure on the bar with the way to settings', () => {
       setLang('en')
       call({ state: 'closed', error: 'Microphone is not available' })
