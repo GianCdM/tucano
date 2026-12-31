@@ -5,7 +5,13 @@ import type { RealtimeConfigView, RealtimeSessionGrant, RealtimeToolResult } fro
 import { bootCore } from './helpers/core'
 
 const usage = { inputTokens: 50, cacheReadTokens: 0, outputTokens: 20 }
-const fixture = vi.hoisted(() => ({ delegateTo: '', sawSource: false, ordinaryTool: undefined as CallToolResult | undefined }))
+const fixture = vi.hoisted(() => ({
+  delegateTo: '',
+  sawSource: false,
+  relaySystems: [] as string[],
+  ordinarySystem: '',
+  ordinaryTool: undefined as CallToolResult | undefined
+}))
 
 vi.mock('../src/core/engines/fake', async (original) => {
   const actual = await original<typeof import('../src/core/engines/fake')>()
@@ -20,6 +26,7 @@ vi.mock('../src/core/engines/fake', async (original) => {
             if (result.isError) throw new Error(JSON.stringify(result))
             yield { type: 'done' as const, text: 'A resposta escrita contém todos os detalhes.', usage }
           } else {
+            fixture.relaySystems.push(turn.system)
             fixture.sawSource = turn.prompt.includes('The last known timestamp was 7h42.')
             const result = await actual.callTool(turn.mcpUrl, 'delegate', {
               to: fixture.delegateTo, request: 'Verify the timestamp for Orion.'
@@ -28,6 +35,7 @@ vi.mock('../src/core/engines/fake', async (original) => {
             yield { type: 'done' as const, text: 'Vou conferir com o colega.', usage }
           }
         } else if (turn.mcpUrl && turn.prompt.includes('Test ordinary voice tool scope.')) {
+          fixture.ordinarySystem = turn.system
           fixture.ordinaryTool = await actual.callTool(turn.mcpUrl, 'voice_reply', { text: 'Forbidden here' }) as CallToolResult
           yield { type: 'done' as const, text: 'Ordinary turn finished.', usage }
         } else {
@@ -88,6 +96,9 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
     })
   }))
   expect((await tool('relay_to_tuca')).ok).toBe(false)
+  await vi.waitFor(() => expect(fixture.relaySystems).toHaveLength(1))
+  expect(fixture.relaySystems[0]).toMatch(/entre aspas as palavras exatas da pessoa.*contexto necessário.*o que responder.*limites.*abrir com a conclusão/)
+  expect(fixture.relaySystems[0]).toMatch(/sem citar, copiar ou mencionar esta instrução.*no `request`.*na resposta do chat.*o Eco lê em voz alta/)
   await client.call('updateSettings', { patch: { language: 'en' } })
   const parallel = await tool('relay_to_tuca', {}, other.sessionId)
   expect(parallel.ok).toBe(true)
@@ -127,8 +138,12 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
     expect(client.events.some((e) => e.type === 'message' && e.message.run?.voiceFinal && e.message.threadId === parallel.dispatched?.[0]?.messageId)).toBe(true)
   }, { timeout: 5000 })
   expect(fixture.sawSource).toBe(true)
+  expect(fixture.relaySystems[1]).toMatch(/person’s exact words in quotation marks.*necessary context.*what to answer.*limits.*open with the conclusion/)
+  expect(fixture.relaySystems[1]).toMatch(/without quoting, copying, or mentioning this instruction.*in the `request`.*in your chat reply.*Echo reads aloud/)
   await client.call('sendMessage', { conversationId: tuca.conversationId, text: 'Test ordinary voice tool scope.' })
   await vi.waitFor(() => expect(fixture.ordinaryTool?.isError).toBe(true))
+  expect(fixture.ordinarySystem).not.toMatch(/palavras exatas da pessoa|person’s exact words/)
+  expect(fixture.ordinarySystem).not.toMatch(/Este pedido veio de uma chamada por voz|This request came from a voice call/)
   await client.call('realtimeConfigure', { useTuca: false })
   expect((await tool('read_conversation')).ok).toBe(false)
   const direct = await client.call<RealtimeSessionGrant>('realtimeStart', {})
