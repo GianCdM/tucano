@@ -28,7 +28,7 @@ vi.mock('../src/renderer/src/voice', () => ({
   canRecord: () => true
 }))
 
-import { AGENT_SLOW_MS, AGENT_START_MS, checkPending, InCallMark, mergeTranscript, waitingNote, VoiceCallBar, VoiceCallDock, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
+import { AGENT_SLOW_MS, AGENT_START_MS, checkPending, InCallMark, mergeTranscript, waitingNote, VoiceCallBar, VoiceCallDock, VoiceConversationButton, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
 import { callPhase, clearCall, publishCall, startCall, type CallView } from '../src/renderer/src/voice-call'
 import { shownMessages } from '../src/renderer/src/routine-runs'
 import type { Message } from '../src/shared/types'
@@ -65,29 +65,25 @@ describe('VoiceConversation UI', () => {
     expect(enHtml).toContain('Talk by voice')
   })
 
-  it('renders the voice modal with fixed backdrop, animated orb, transcript, end call button, and channel label', () => {
+  it('renders the settings test with the same call bar in both languages', () => {
+    startCall()
     setLang('pt')
-    const ptModal = renderToStaticMarkup(<VoiceConversationModal conversationId="c-geral" onClose={() => {}} />)
-    expect(ptModal).toContain('voice-conv-backdrop')
-    expect(ptModal).toContain('voice-conv-backdrop--allows-composer-toggle')
-    expect(ptModal).toContain('Conversa por voz')
-    expect(ptModal).toContain('#geral')
-    expect(ptModal).toContain('voice-orb__halo')
-    expect(ptModal).toContain('voice-orb__ring')
-    expect(ptModal).toContain('voice-orb__core')
-    expect(ptModal).toContain('voice-transcript')
-    expect(ptModal).toContain('Encerrar chamada')
+    const ptBar = renderToStaticMarkup(<VoiceCallBar />)
+    expect(ptBar).toContain('voice-callbar')
+    expect(ptBar).toContain('Teste sem histórico')
+    expect(ptBar).toContain('Encerrar conversa por voz')
 
     setLang('en')
-    const enModal = renderToStaticMarkup(<VoiceConversationModal onClose={() => {}} />)
-    expect(enModal).toContain('Voice conversation')
-    expect(enModal).toContain('Dedicated chat')
-    expect(enModal).toContain('End call')
+    const enBar = renderToStaticMarkup(<VoiceCallBar />)
+    expect(enBar).toContain('Test without chat history')
+    expect(enBar).toContain('End voice conversation')
+    expect(renderToStaticMarkup(<VoiceCallDock conversationId="c-geral" />)).toBe('')
+    clearCall()
   })
 
   it('folds consecutive voiceSessionId messages without absorbing agent replies and renders VoiceSessionBlock', () => {
     const msgs: Message[] = [
-      { id: 'v1', conversationId: 'c-geral', author: { kind: 'person', id: 'p1' }, text: 'Oi Eco', at: 1000, voiceSessionId: 'vs-1' },
+      { id: 'v1', conversationId: 'c-geral', author: { kind: 'person', id: 'p1' }, text: 'Oi Curió', at: 1000, voiceSessionId: 'vs-1' },
       { id: 'v2', conversationId: 'c-geral', author: { kind: 'voice' }, text: 'Olá! Como posso ajudar?', at: 2000, voiceSessionId: 'vs-1' },
       { id: 'a1', conversationId: 'c-geral', author: { kind: 'agent', id: 'ag1' }, text: 'Resultado do agente', at: 3000 }
     ]
@@ -98,20 +94,20 @@ describe('VoiceConversation UI', () => {
 
     setLang('pt')
     const collapsed = renderToStaticMarkup(<VoiceSessionBlock messages={msgs.slice(0, 2)} />)
-    expect(collapsed).toContain('Conversa por voz com Eco')
+    expect(collapsed).toContain('Conversa por voz com Curió')
     expect(collapsed).toContain('2 falas')
     expect(collapsed).not.toContain('Olá! Como posso ajudar?')
 
     const expanded = renderToStaticMarkup(<VoiceSessionBlock messages={msgs.slice(0, 2)} focus="v2" />)
-    expect(expanded).toContain('Eco')
+    expect(expanded).toContain('Curió')
     expect(expanded).toContain('voz')
     expect(expanded).toContain('Olá! Como posso ajudar?')
 
     setLang('en')
     const expandedEn = renderToStaticMarkup(<VoiceSessionBlock messages={msgs.slice(0, 2)} focus="v2" />)
-    expect(expandedEn).toContain('Voice conversation with Echo')
+    expect(expandedEn).toContain('Voice conversation with Curió')
     expect(expandedEn).toContain('2 turns')
-    expect(expandedEn).toContain('Echo')
+    expect(expandedEn).toContain('Curió')
   })
 
   it('keeps one block at the bottom while live and then uses the saved end in the timeline', () => {
@@ -135,21 +131,21 @@ describe('VoiceConversation UI', () => {
   })
 
   it('closes the live lines when Gemini finalizes both sides at turnComplete, without duplicating them', () => {
-    // Gemini streams the person's words, then Eco's, and only flushes both as final at turnComplete:
-    // the person's final arrives while Eco's live line is the last one on screen.
+    // Gemini streams the person's words, then Curió's, and only flushes both as final at turnComplete:
+    // the person's final arrives while Curió's live line is the last one on screen.
     let items: Parameters<typeof mergeTranscript>[0] = []
     let id = 0
     const ev = (role: 'user' | 'assistant', text: string, final: boolean): void => {
       items = mergeTranscript(items, { role, text, final }, () => id++)
     }
-    ev('user', 'Oi Eco,', false)
-    ev('user', 'Oi Eco, confere o build', false)
+    ev('user', 'Oi Curió,', false)
+    ev('user', 'Oi Curió, confere o build', false)
     ev('assistant', 'Pode deixar!', false)
     ev('assistant', 'Pode deixar! Já pedi.', false)
-    ev('user', 'Oi Eco, confere o build', true)
+    ev('user', 'Oi Curió, confere o build', true)
     ev('assistant', 'Pode deixar! Já pedi.', true)
     expect(items.map((i) => [i.role, i.text, i.final])).toEqual([
-      ['user', 'Oi Eco, confere o build', true],
+      ['user', 'Oi Curió, confere o build', true],
       ['assistant', 'Pode deixar! Já pedi.', true]
     ])
     // The next turn starts new lines.
@@ -157,8 +153,8 @@ describe('VoiceConversation UI', () => {
     expect(items).toHaveLength(3)
   })
 
-  // Eco said it was monitoring a request no agent had taken, for minutes: a wait now has its heads-ups.
-  it('tells Eco when a called agent has not started, and once when it is slow', () => {
+  // Curió said it was monitoring a request no agent had taken, for minutes: a wait now has its heads-ups.
+  it('tells Curió when a called agent has not started, and once when it is slow', () => {
     const p = { messageId: 'm', conversationId: 'c-geral', targetName: '#geral', agentId: 'nina', agentName: 'Nina', dispatchedAt: 0 }
     expect(waitingNote(p, false, AGENT_START_MS - 1)).toBeNull()
     const notStarted = waitingNote(p, false, AGENT_START_MS)
@@ -232,23 +228,38 @@ describe('VoiceConversation UI', () => {
       expect(html).toContain('Digitar')
     })
 
-    it('shows who it waits on, Eco speaking, and the field with the mic paused while typing', () => {
+    it('keeps the latest user caption while Curió speaks and after the transcript is finalized', () => {
+      setLang('pt')
+      const line = { id: 1, role: 'user' as const, text: 'Esta é a minha legenda', final: false }
+      const reply = { id: 2, role: 'assistant' as const, text: 'Estou ouvindo', final: false }
+      call({ state: 'speaking', items: [line, reply] })
+      const partial = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(partial).toContain('Esta é a minha legenda')
+      expect(partial).toContain('voice-transcript__cursor')
+
+      call({ state: 'speaking', items: [{ ...line, final: true }, reply] })
+      const final = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(final).toContain('Esta é a minha legenda')
+      expect(final).not.toContain('voice-transcript__cursor')
+    })
+
+    it('shows who it waits on, Curió speaking, and the field with the mic paused while typing', () => {
       setLang('pt')
       call({ waits: [{ name: 'Nina', since: Date.now() - 24_000 }] })
       const waiting = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
       expect(waiting).toContain('Aguardando Nina')
       expect(waiting).toContain('0:24')
-      expect(waiting).toContain('Pode continuar falando com o Eco enquanto isso')
+      expect(waiting).toContain('Pode continuar falando com o Curió enquanto isso')
 
       call({ state: 'speaking' })
       const speaking = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
-      expect(speaking).toContain('Eco falando')
+      expect(speaking).toContain('Curió falando')
       expect(speaking).toContain('voice-glow is-speak')
 
       call({ typing: true })
       const typing = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
       expect(typing).toContain('<input')
-      expect(typing).toContain('Escreva ou cole um link pro Eco')
+      expect(typing).toContain('Escreva ou cole um link pro Curió')
       expect(typing).toContain('Pausado enquanto você digita')
       expect(typing).toContain('voice-callbar__mic is-type')
     })
@@ -294,7 +305,7 @@ describe('VoiceConversation UI', () => {
       call()
       expect(renderToStaticMarkup(<VoiceCallDock conversationId="c-geral" />)).toBe('')
       const dock = renderToStaticMarkup(<VoiceCallDock conversationId="c-dados" />)
-      expect(dock).toContain('Em chamada com Eco')
+      expect(dock).toContain('Em chamada com Curió')
       expect(dock).toContain('#geral')
       expect(dock).toContain('Voltar')
       expect(renderToStaticMarkup(<InCallMark conversationId="c-geral" />)).toContain('em chamada')

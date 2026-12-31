@@ -4,7 +4,7 @@
 // https://developers.openai.com/api/docs/guides/realtime-webrtc
 import { L } from '../../shared/lang'
 import { openaiErrorOf, openaiProblem } from '../../shared/openai-realtime'
-import { basicRealtimeOptions, checkedVoiceModels, OPENAI_DEFAULT_VOICE, REALTIME_PROVIDER_DEFAULTS, type RealtimeOptions, type RealtimeSessionGrant, type RealtimeToolDecl, type RealtimeTurn } from '../../shared/realtime'
+import { basicRealtimeOptions, PAST_DEFAULT_MODELS, OPENAI_DEFAULT_VOICE, REALTIME_PROVIDER_DEFAULTS, VOICE_MODELS, type RealtimeOptions, type RealtimeSessionGrant, type RealtimeToolDecl, type RealtimeTurn } from '../../shared/realtime'
 import type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'
 
 const OPENAI_API = 'https://api.openai.com/v1'
@@ -65,12 +65,29 @@ export function openaiSession(input: MintSessionInput, model: string): Record<st
   }
 }
 
-// Every model id this key may use: only to check the key and the settings' models against it.
-async function keyModels(apiKey: string, fetchImpl: FetchLike): Promise<string[]> {
-  const res = await fetchImpl(`${OPENAI_API}/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
-  if (!res.ok) throw Object.assign(new Error(`models ${res.status}`), { problem: openaiProblem(res.status, await openaiErrorOf(res), '') })
-  const data = (await res.json()) as { data?: { id?: string }[] }
-  return (data.data ?? []).flatMap((m) => (m.id ? [m.id] : []))
+// The catalog has no modality field. GPT-Live uses /v1/live/sessions, a different protocol from this adapter.
+const isConversationModel = (id: string): boolean =>
+  !PAST_DEFAULT_MODELS.openai.includes(id) &&
+  /^(?:gpt-realtime(?:-|$)|gpt-4o(?:-mini)?-realtime-preview(?:-|$))/.test(id) &&
+  !/(?:^|-)(?:asr|whisper|transcrib[a-z]*|translat[a-z]*|tts)(?:-|$)/.test(id)
+
+async function conversationModels(apiKey: string, fetchImpl: FetchLike): Promise<string[]> {
+  const ids = new Set<string>()
+  const signal = AbortSignal.timeout(LIST_TIMEOUT_MS)
+  const cursors = new Set<string>()
+  let after: string | undefined
+  do {
+    const url = new URL(OPENAI_API + '/models')
+    if (after) url.searchParams.set('after', after)
+    const res = await fetchImpl(String(url), { headers: { Authorization: 'Bearer ' + apiKey }, signal })
+    if (!res.ok) throw Object.assign(new Error('models ' + res.status), { problem: openaiProblem(res.status, await openaiErrorOf(res), '') })
+    const data = (await res.json()) as { data?: { id?: string }[]; has_more?: boolean; last_id?: string }
+    for (const { id } of data.data ?? []) if (typeof id === 'string' && isConversationModel(id)) ids.add(id)
+    after = data.has_more ? data.last_id : undefined
+    if (!after || cursors.has(after)) break
+    cursors.add(after)
+  } while (true)
+  return [...ids].sort()
 }
 
 export const openaiProvider: RealtimeProvider = {
@@ -80,8 +97,12 @@ export const openaiProvider: RealtimeProvider = {
   async listOptions(apiKey: string, _language: string, fetchImpl: FetchLike = fetch): Promise<RealtimeOptions> {
     const basic = basicRealtimeOptions('openai')
     try {
-      // The key's list only checks the settings' models: it has transcription, translation and old ones too.
-      return { ...basic, models: checkedVoiceModels('openai', await keyModels(apiKey, fetchImpl)), listed: { models: true, voices: false } }
+      const found = await conversationModels(apiKey, fetchImpl)
+      if (!found.length) return basic
+      const [defaultModel, ...preferred] = VOICE_MODELS.openai
+      const models = [...new Set([defaultModel, ...preferred.filter((id) => found.includes(id)), ...found])]
+        .map((id) => found.includes(id) ? { id } : { id, unavailable: true })
+      return { ...basic, models, listed: { models: true, voices: false } }
     } catch (e) {
       const problem = (e as { problem?: { kind: string; message: string } }).problem
       console.warn('[realtime] openai options', e instanceof Error ? e.message : e)

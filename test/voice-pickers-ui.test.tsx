@@ -7,7 +7,7 @@ import type { Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { State } from '../src/renderer/src/store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { basicRealtimeOptions, checkedVoiceModels, type RealtimeOptions } from '../src/shared/realtime'
+import { basicRealtimeOptions, type RealtimeOptions } from '../src/shared/realtime'
 import { setLang } from '../src/shared/lang'
 
 const { window, document } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>')
@@ -185,21 +185,21 @@ describe('the voice call settings lists', () => {
     expect((document.querySelector('input[aria-label="Outra voz…"]') as unknown as HTMLInputElement).getAttribute('value')).toBe('CustomVoice')
   })
 
-  it("shows the curated list when the key couldn't be checked, and warns when a listed model is missing on the key", async () => {
+  it("offers fallback models and warns if the catalog lacks the default", async () => {
     await show({}, basicRealtimeOptions('gemini'))
     const text = document.getElementById('root')!.textContent ?? ''
-    expect(text).toContain('Os modelos que funcionam na conversa por voz')
+    expect(text).toContain('Modelos de voz em tempo real da lista de reserva')
     expect(await optionsOf('Voz')).toContain('Zephyr · Brilhante')
     expect(await optionsOf('Modelo')).toEqual(['gemini-4-live', 'gemini-live-1', 'Outro modelo…'])
 
     const checked: RealtimeOptions = {
       ...basicRealtimeOptions('openai'),
-      models: checkedVoiceModels('openai', ['gpt-realtime-2.1-mini']),
+      models: [{ id: 'gpt-realtime-2.1-mini', unavailable: true }, { id: 'gpt-realtime-2.1' }, { id: 'gpt-realtime-3' }],
       listed: { models: true, voices: false }
     }
-    await show({ model: 'gpt-realtime-2.1' }, checked, 'openai')
-    expect(await optionsOf('Modelo')).toEqual(['gpt-realtime-2.1-mini', 'gpt-realtime-2.1 · fora desta chave', 'Outro modelo…'])
-    expect(document.getElementById('root')!.textContent).toContain('Esta chave não tem o gpt-realtime-2.1')
+    await show({}, checked, 'openai')
+    expect(await optionsOf('Modelo')).toEqual(['gpt-realtime-2.1-mini · fora desta chave', 'gpt-realtime-2.1', 'gpt-realtime-3', 'Outro modelo…'])
+    expect(document.getElementById('root')!.textContent).toContain('Esta chave não tem o gpt-realtime-2.1-mini')
 
     setLang('en')
     expect(voiceLabel({ id: 'Kore', name: 'Kore', style: 'firm' })).toBe('Kore · Firm')

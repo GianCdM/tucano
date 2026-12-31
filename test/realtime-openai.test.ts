@@ -12,7 +12,7 @@ const input = {
   model: '',
   idleTimeoutSec: 60,
   conversationId: 'conv-1',
-  systemPrompt: 'You are Echo.',
+  systemPrompt: 'You are Curió.',
   recentTurns: [
     { role: 'user' as const, text: 'Oi', at: 1 },
     { role: 'assistant' as const, text: 'Olá!', at: 2 }
@@ -53,7 +53,7 @@ describe('OpenAI Realtime in the core', () => {
     expect(s.truncation).toEqual({ type: 'retention_ratio', retention_ratio: 0.7, token_limits: { post_instructions: 8192 } })
     // The MCP's own schemas, without the document-only keys; earlier lines after the instructions.
     expect(s.tools).toEqual([{ type: 'function', name: 'get_state', description: 'Who is who.', parameters: { type: 'object', properties: { x: { type: 'string' } }, additionalProperties: false } }])
-    expect(s.instructions).toMatch(/^You are Echo\.\n\nLines spoken in earlier calls[^\n]*\n- Person: Oi\n- Echo: Olá!$/)
+    expect(s.instructions).toMatch(/^You are Curió\.\n\nLines spoken in earlier calls[^\n]*\n- Person: Oi\n- Curió: Olá!$/)
 
     expect(grant).toMatchObject({ transport: 'webrtc', provider: 'openai', endpoint: 'https://api.openai.com/v1/realtime/calls', clientSecret: 'ek_abc', model: 'gpt-realtime-2.1-mini', expiresAt: 1_900_000_000_000 })
     expect(JSON.stringify(grant)).not.toContain('sk-test-123')
@@ -81,15 +81,14 @@ describe('OpenAI Realtime in the core', () => {
     expect(openaiProblem(undefined, { type: 'invalid_request_error', code: 'conversation_already_has_active_response', message: 'busy' }, 'm').kind).toBe('other')
   })
 
-  it("offers the short model list and only marks the ones the key's list lacks", async () => {
+  it("discovers compatible Realtime models and keeps the configured default visible", async () => {
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       expect(String(url)).toBe('https://api.openai.com/v1/models')
       expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer k')
-      return json(200, { data: ['gpt-6', 'gpt-realtime-2.1-mini', 'gpt-realtime-transcribe', 'gpt-realtime-1.5', 'gpt-live-1.2'].map((id) => ({ id, object: 'model' })) })
+      return json(200, { data: ['gpt-6', 'gpt-realtime-mini', 'gpt-realtime-2.1-mini', 'gpt-realtime-transcribe', 'gpt-realtime-whisper', 'gpt-realtime-translate', 'gpt-realtime-1.5', 'gpt-4o-mini-realtime-preview', 'gpt-live-1.2', 'gpt-realtime-1.5'].map((id) => ({ id, object: 'model' })) })
     })
     const o = await openaiProvider.listOptions('k', 'pt-BR', fetchMock)
-    // What else the key has (transcription, older, GPT-Live) adds nothing to the list.
-    expect(o.models).toEqual([{ id: 'gpt-realtime-2.1-mini' }, { id: 'gpt-realtime-2.1', unavailable: true }])
+    expect(o.models).toEqual([{ id: 'gpt-realtime-2.1-mini' }, { id: 'gpt-4o-mini-realtime-preview' }, { id: 'gpt-realtime-1.5' }])
     expect(o.listed).toEqual({ models: true, voices: false })
     expect(o.voices.slice(0, 2).map((v) => v.id)).toEqual(['marin', 'cedar'])
   })
@@ -106,6 +105,9 @@ describe('OpenAI Realtime in the core', () => {
     expect(offline.error).toBeUndefined()
     expect(offline.models).toEqual([{ id: 'gpt-realtime-2.1-mini' }, { id: 'gpt-realtime-2.1' }])
     expect(offline.listed.models).toBe(false)
+    const empty = await openaiProvider.listOptions('k', 'pt-BR', vi.fn(async () => json(200, { data: [{ id: 'gpt-realtime-whisper' }] })))
+    expect(empty.models).toEqual(offline.models)
+    expect(empty.listed.models).toBe(false)
   })
 })
 

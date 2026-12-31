@@ -35,7 +35,8 @@ import {
   type VoiceProviderSettings,
   type VoiceStyle
 } from '../../../shared/realtime'
-import { VoiceConversationModal } from './VoiceConversation'
+import { VoiceCallBar } from './VoiceConversation'
+import { closeVoiceTest, startCall, useCall } from '../voice-call'
 import {
   isLeve,
   agentById,
@@ -4400,7 +4401,7 @@ type VoicePickerProps = {
   apply: (patch: Parameters<typeof realtimeConfigure>[0]) => Promise<unknown>
 }
 
-// Keep the curated model list usable before a key is saved, as in the classifier setup.
+// The local fallback appears immediately while the provider catalog is loading.
 export function VoiceModelPicker({ provider, pSettings, options, saving, apply }: VoicePickerProps): ReactNode {
   const [typingModel, setTypingModel] = useState<RealtimeProviderId | null>(null)
   const defaultModel = REALTIME_PROVIDER_DEFAULTS[provider].defaultModel
@@ -4426,6 +4427,7 @@ export function VoiceModelPicker({ provider, pSettings, options, saving, apply }
           value={ownModel ? OWN_MODEL : model}
           tooltip={ownModel ? (model || undefined) : modelOptions.find((o) => o.value === model)?.label}
           disabled={saving}
+          searchable
           options={modelOptions}
           onChange={(v) => {
             if (v === OWN_MODEL) {
@@ -4525,7 +4527,9 @@ export function VoiceConversationCard(): ReactNode {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [advanced, setAdvanced] = useState(false)
-  const [liveOpen, setLiveOpen] = useState(false)
+  const callActive = useCall((call) => !!call)
+  const previewKey = useCall((call) => call?.conversationId === undefined ? call?.key : undefined)
+  useEffect(() => closeVoiceTest, [])
   // What can be picked: the basic lists at once, the provider's (read in the core, with the key) when they come.
   const [checkedOptions, setCheckedOptions] = useState<{ provider: RealtimeProviderId; value: RealtimeOptions }>()
   const options = hasKey && checkedOptions?.provider === provider ? checkedOptions.value : basicRealtimeOptions(provider)
@@ -4547,6 +4551,7 @@ export function VoiceConversationCard(): ReactNode {
   }, [admin, provider, hasKey, keyRev])
 
   const apply = async (patch: Parameters<typeof realtimeConfigure>[0]): Promise<boolean> => {
+    closeVoiceTest()
     setSaving(true)
     setError('')
     try {
@@ -4693,13 +4698,18 @@ export function VoiceConversationCard(): ReactNode {
               </div>
             )}
           </div>
-          {enabled && hasKey && (
-            <button type="button" className="btn btn--primary btn--sm" onClick={() => setLiveOpen(true)}>
+          {enabled && hasKey && previewKey === undefined && (
+            <button type="button" className="btn btn--primary btn--sm" disabled={callActive || saving} onClick={() => startCall()}>
               <Icon name="waveform" size={14} /> {L('ui.voiceConversation.testVoiceCall')}
             </button>
           )}
         </div>
 
+        {previewKey !== undefined && (
+          <div className="voice-test" key={previewKey}>
+            <VoiceCallBar />
+          </div>
+        )}
         {keyError && <p className="note note--error">{keyError}</p>}
         <p className="hint">
           <Icon name="shield" size={13} /> {L('ui.voiceConversation.apiKeySavedHint')}
@@ -4819,7 +4829,6 @@ export function VoiceConversationCard(): ReactNode {
           )}
         </div>
       </Card>
-      {liveOpen && createPortal(<VoiceConversationModal onClose={() => setLiveOpen(false)} />, document.body)}
     </>
   )
 }

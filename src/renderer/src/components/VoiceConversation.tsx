@@ -1,4 +1,4 @@
-// Live voice conversation UI: reactive audio orb, real-time streaming transcript,
+// Live voice conversation UI: microphone controls, real-time streaming transcript,
 // transcript persistence, async agent tool dispatch, and composer toggle button.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { L, locale } from '../../../shared/lang'
@@ -219,9 +219,7 @@ export interface RealtimeSession {
   items: TranscriptItem[]
   pendingRuns: PendingAgentRun[]
   elapsedSec: number
-  sessionConvId?: string
   sessionId: string
-  startSession: () => Promise<void>
   hangUp: (reason?: string) => void
   toggleMute: () => void
   setTyping: (on: boolean) => void
@@ -248,7 +246,6 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const [items, setItems] = useState<TranscriptItem[]>([])
   const [pendingRuns, setPendingRuns] = useState<PendingAgentRun[]>([])
   const [elapsedSec, setElapsedSec] = useState(0)
-  const [sessionConvId, setSessionConvId] = useState<string | undefined>(conversationId)
   const [sessionId, setSessionId] = useState('')
 
   const transportRef = useRef<RealtimeTransport | null>(null)
@@ -400,9 +397,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     mutedRef.current = false
     setTypingState(false)
     setElapsedSec(0)
+    setItems([])
     setState('connecting')
     try {
-      const grant = await realtimeStart(conversationId)
+      const grant = await realtimeStart(conversationId, conversationId === undefined)
       if (requested !== sessionIdRef.current) return
       grantSessionRef.current = grant.sessionId
       if (grant.sessionId) {
@@ -413,8 +411,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       // Requests an earlier call sent that are still open: waited on here too, so their end is told.
       pendingRunsRef.current = (grant.openRequests ?? []).map(({ at, ...run }) => ({ ...run, dispatchedAt: at, resumedAt }))
       setPendingRuns(pendingRunsRef.current)
-      activeConvIdRef.current = grant.conversationId
-      setSessionConvId(grant.conversationId)
+      activeConvIdRef.current = grant.conversationId || undefined
       const transport = createRealtimeTransport(grant)
       transportRef.current = transport
       await transport.connect(grant, (event) => {
@@ -513,7 +510,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     setItems((prev) => [...prev, { id: nextIdRef.current++, role: 'user', text: clean, final: true }])
   }, [persistTurn])
 
-  return { state, reason, error, muted, typing, levels, items, pendingRuns, elapsedSec, sessionConvId, sessionId, startSession, hangUp, toggleMute, setTyping, sendText }
+  return { state, reason, error, muted, typing, levels, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText }
 }
 
 // Where a call talks, as the person reads it: the agent's name in a DM, #name in a channel.
@@ -530,205 +527,6 @@ function useContextLabel(conversationId: string | undefined): string {
     }
     return `#${conv.name}`
   }, [conversationId, conversations, agents])
-}
-
-export function VoiceConversationModal({
-  conversationId,
-  onClose
-}: {
-  conversationId?: string
-  onClose: () => void
-}): ReactNode {
-  const session = useRealtimeSession(conversationId)
-  const { state, reason, error, muted, levels, items, pendingRuns, elapsedSec, sessionConvId, startSession } = session
-  const contextLabel = useContextLabel(conversationId)
-  const listRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    const el = listRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [items])
-
-  const { hangUp } = session
-  const endCall = useCallback(() => {
-    hangUp('user')
-    onClose()
-  }, [hangUp, onClose])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') endCall()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [endCall])
-
-  const toggleMute = session.toggleMute
-
-  const openChat = (): void => {
-    const target = sessionConvId
-    endCall()
-    if (target) navigate({ kind: 'conversation', id: target })
-  }
-  const activeLevel = state === 'speaking' ? levels.output : muted ? 0 : levels.input
-  const orbScale = state === 'closed' ? 1 : 1 + Math.min(0.32, activeLevel * 0.34)
-  const orbRing = state === 'closed' ? 1 : 1.12 + Math.min(0.42, activeLevel * 0.45)
-  const orbStyle = {
-    '--orb-scale': orbScale.toFixed(3),
-    '--orb-ring': orbRing.toFixed(3)
-  } as CSSProperties
-
-  const stateLabel =
-    state === 'connecting'
-      ? L('ui.voiceConversation.stateConnecting')
-      : state === 'speaking'
-        ? L('ui.voiceConversation.stateSpeaking')
-        : state === 'listening'
-          ? muted
-            ? L('ui.voiceConversation.stateMuted')
-            : L('ui.voiceConversation.stateListening')
-          : reason === 'idle'
-            ? L('ui.voiceConversation.closedBySilence')
-            : reason === 'ended'
-              ? L('ui.voiceConversation.endedByAssistant')
-              : L('ui.voiceConversation.stateClosed')
-
-  const hintText =
-    state === 'listening' && !muted
-      ? L('ui.voiceConversation.speakNormally')
-      : state === 'speaking'
-        ? L('ui.voiceConversation.interruptAnytime')
-        : state === 'connecting'
-          ? L('ui.voiceConversation.connectingHint')
-          : state === 'closed'
-            ? reason === 'idle'
-              ? L('ui.voiceConversation.closedBySilenceHint')
-              : L('ui.voiceConversation.endedHint')
-            : ''
-
-  return (
-    <div
-      className="voice-conv-backdrop voice-conv-backdrop--allows-composer-toggle"
-      role="dialog"
-      aria-modal="true"
-      aria-label={L('ui.voiceConversation.title')}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && state === 'closed') endCall()
-      }}
-    >
-      <div className={`voice-conv-modal is-${state}`}>
-        <header className="voice-conv-modal__head">
-          <div className="voice-conv-modal__title">
-            <div className="voice-conv-modal__heading">
-              <strong>{L('ui.voiceConversation.title')}</strong>
-              <span className="voice-conv-modal__place">{contextLabel}</span>
-            </div>
-            <span className={`voice-conv-status is-${state} ${muted && state === 'listening' ? 'is-muted' : ''}`}>
-              <span className="voice-conv-status__dot" aria-hidden />
-              <span>{stateLabel}</span>
-              {state !== 'connecting' && state !== 'closed' && (
-                <span className="voice-conv-status__clock">{formatClock(elapsedSec)}</span>
-              )}
-            </span>
-          </div>
-          <button type="button" className="icon-btn voice-conv-modal__close" aria-label={L('ui.voiceConversation.close')} onClick={endCall}>
-            <Icon name="x" size={16} />
-          </button>
-        </header>
-
-        <div className="voice-conv-modal__stage">
-          <div className={`voice-orb is-${state} ${muted ? 'is-muted' : ''}`} style={orbStyle} aria-hidden>
-            <div className="voice-orb__halo" />
-            <div className="voice-orb__ring" />
-            <div className="voice-orb__core" />
-          </div>
-          <p className="voice-conv-modal__hint">{hintText}</p>
-          {pendingRuns.length > 0 && (
-            <div className="voice-conv-pending" aria-live="polite">
-              {pendingRuns.map((run) => (
-                <span key={run.messageId} className="voice-conv-pending__chip">
-                  <span className="voice-conv-pending__pulse" aria-hidden />
-                  {run.delegatedTo
-                    ? L('ui.voiceCall.workInBackground', { name: run.delegatedTo })
-                    : L('ui.voiceConversation.waitingForAgent', { name: run.targetName })}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {error && (
-          <div className="voice-conv-modal__error">
-            <p className="field__error">{error}</p>
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              onClick={() => {
-                endCall()
-                setTab('settings', 'geral')
-                navigate({ kind: 'settings' })
-              }}
-            >
-              {L('ui.voiceConversation.openSettings')}
-            </button>
-          </div>
-        )}
-
-        <div className="voice-transcript" ref={listRef} aria-live="polite">
-          {items.length === 0 ? (
-            <p className="voice-transcript__empty">{L('ui.voiceConversation.transcriptEmpty')}</p>
-          ) : (
-            items.map((item) => (
-              <div key={item.id} className={`voice-transcript__item is-${item.role} ${item.final ? 'is-final' : 'is-live'}`}>
-                <span className="voice-transcript__who">
-                  {item.role === 'user' ? L('ui.voiceConversation.you') : L('ui.voiceConversation.assistant')}
-                </span>
-                <p>
-                  {item.text}
-                  {!item.final && <span className="voice-transcript__cursor" aria-hidden />}
-                </p>
-              </div>
-            ))
-          )}
-        </div>
-
-        <footer className="voice-conv-modal__foot">
-          {state !== 'closed' ? (
-            <>
-              <button
-                type="button"
-                className={`btn voice-conv-btn-ctrl ${muted ? 'btn--primary' : 'btn--ghost'}`}
-                onClick={toggleMute}
-                disabled={state === 'connecting'}
-              >
-                <Icon name={muted ? 'micOff' : 'mic'} size={15} />
-                <span>{muted ? L('ui.voiceConversation.unmute') : L('ui.voiceConversation.mute')}</span>
-              </button>
-              <button type="button" className="btn btn--danger voice-conv-btn-ctrl voice-conv-btn-end" onClick={endCall}>
-                <Icon name="stop" size={14} />
-                <span>{L('ui.voiceConversation.endCall')}</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="btn btn--primary voice-conv-btn-ctrl" onClick={() => void startSession()}>
-                <Icon name="waveform" size={15} />
-                <span>{L('ui.voiceConversation.reconnect')}</span>
-              </button>
-              {!conversationId && sessionConvId && (
-                <button type="button" className="btn btn--ghost voice-conv-btn-ctrl" onClick={openChat}>
-                  <span>{L('ui.voiceConversation.openInChat')}</span>
-                </button>
-              )}
-              <button type="button" className="btn btn--ghost voice-conv-btn-ctrl" onClick={endCall}>
-                <span>{L('ui.voiceConversation.close')}</span>
-              </button>
-            </>
-          )}
-        </footer>
-      </div>
-    </div>
-  )
 }
 
 // The composer's button that starts a call in this conversation. Hidden while a call is on anywhere:
@@ -763,13 +561,13 @@ export function VoiceConversationButton({ conversationId }: { conversationId?: s
 
 // Runs the call, once for the whole app, so it goes on while the person reads other conversations.
 export function VoiceCallHost(): ReactNode {
-  const call = useCall((c) => (c ? `${c.key} ${c.conversationId}` : ''))
-  if (!call) return null
-  const [key, conversationId] = call.split(' ') as [string, string]
-  return <VoiceCallSession key={key} callKey={Number(key)} conversationId={conversationId} />
+  const key = useCall((c) => c?.key)
+  const conversationId = useCall((c) => c?.conversationId)
+  if (key === undefined) return null
+  return <VoiceCallSession key={key} callKey={key} conversationId={conversationId} />
 }
 
-function VoiceCallSession({ callKey, conversationId }: { callKey: number; conversationId: string }): ReactNode {
+function VoiceCallSession({ callKey, conversationId }: { callKey: number; conversationId?: string }): ReactNode {
   const s = useRealtimeSession(conversationId)
   const agents = useStore((st) => st.agents)
   const { state, reason, error, muted, typing, levels, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText } = s
@@ -832,9 +630,9 @@ function TucaRequestButton({ request }: { request: NonNullable<Message['voiceReq
 
 // The composer of the call's conversation, as the call's controls: what is heard live over the mic,
 // silence and keyboard on the left, end on the right, and a glow rising from the bottom of the column.
-export function VoiceCallBar({ conversationId }: { conversationId: string }): ReactNode {
-  const view = useCall((c) => c?.view)
-  const request = useStore((s) => view?.sessionId
+export function VoiceCallBar({ conversationId }: { conversationId?: string }): ReactNode {
+  const view = useCall((c) => c?.conversationId === conversationId ? c?.view : undefined)
+  const request = useStore((s) => conversationId && view?.sessionId
     ? s.messages[conversationId]?.findLast((m) => m.voiceSessionId === view.sessionId && m.voiceRequest)?.voiceRequest
     : undefined)
   const where = useContextLabel(conversationId)
@@ -842,10 +640,11 @@ export function VoiceCallBar({ conversationId }: { conversationId: string }): Re
   const field = useRef<HTMLInputElement>(null)
   const phase = callPhase(view)
   const text = phaseText(phase, view)
-  const eco = L('ui.voiceConversation.assistant')
+  const assistant = L('ui.voiceConversation.assistant')
   const typing = phase === 'type'
-  const live = view?.items.at(-1)
-  const hearing = live && live.role === 'user' && !live.final ? live.text : ''
+  // Provider streams may overlap and some deliver only a final line. Keep the latest user caption
+  // visible across those transitions, even when the assistant starts speaking.
+  const hearing = view?.items.findLast((item) => item.role === 'user')
   const wait = view?.waits.find((p) => !p.background)
   const background = [...new Set(view?.waits.filter((p) => p.background).map((p) => p.name))]
 
@@ -865,7 +664,7 @@ export function VoiceCallBar({ conversationId }: { conversationId: string }): Re
       <div className="voice-callbar is-closed" role="group" aria-label={L('ui.voiceConversation.title')}>
         <p className="voice-callbar__error field__error">{view.error}</p>
         <div className="voice-callbar__fail">
-          <button
+          {conversationId && <button
             type="button"
             className="btn btn--ghost btn--sm"
             onClick={() => {
@@ -875,7 +674,7 @@ export function VoiceCallBar({ conversationId }: { conversationId: string }): Re
             }}
           >
             {L('ui.voiceConversation.openSettings')}
-          </button>
+          </button>}
           <button type="button" className="btn btn--sm" onClick={() => clearCall()}>
             {L('ui.voiceConversation.close')}
           </button>
@@ -895,7 +694,7 @@ export function VoiceCallBar({ conversationId }: { conversationId: string }): Re
             {text.pill}
           </span>
           {view && view.state !== 'connecting' && <span className="voice-callbar__time">{formatClock(view.elapsedSec)}</span>}
-          <span className="voice-callbar__where">{where}</span>
+          <span className="voice-callbar__where">{conversationId ? where : L('ui.voiceConversation.previewLabel')}</span>
         </div>
         {typing ? (
           <form
@@ -912,30 +711,29 @@ export function VoiceCallBar({ conversationId }: { conversationId: string }): Re
               onKeyDown={(e) => {
                 if (e.key === 'Escape') callControls()?.setTyping(false)
               }}
-              placeholder={L('ui.voiceCall.typePlaceholder', { name: eco })}
-              aria-label={L('ui.voiceCall.typePlaceholder', { name: eco })}
+              placeholder={L('ui.voiceCall.typePlaceholder', { name: assistant })}
+              aria-label={L('ui.voiceCall.typePlaceholder', { name: assistant })}
             />
             <button type="submit" className="btn btn--primary btn--sm btn--icon" disabled={!draft.trim()} aria-label={L('ui.voiceCall.send')}>
               <Icon name="send" size={14} />
             </button>
           </form>
         ) : (
-          <div className={`voice-callbar__live ${hearing || (phase === 'wait' && wait) ? '' : 'is-muted'}`} aria-live="polite">
-            {phase === 'wait' && wait && !hearing ? (
+          <div className={hearing ? 'voice-callbar__live' : 'voice-callbar__live is-muted'} aria-live="polite">
+            {hearing ? (
+              <div>
+                {hearing.text}
+                {!hearing.final && <span className="voice-transcript__cursor" aria-hidden />}
+              </div>
+            ) : !(phase === 'wait' && wait) && <div>{text.live}</div>}
+            {phase === 'wait' && wait && (
               <div>
                 <span className="voice-callbar__chip">
                   {L('ui.voiceCall.waitingFor', { name: wait.name })}
                   <small>{formatClock(Math.max(0, Math.floor((Date.now() - wait.since) / 1000)))}</small>
                 </span>
-                <span className="voice-callbar__sub">{L('ui.voiceCall.keepTalking', { name: eco })}</span>
+                <span className="voice-callbar__sub">{L('ui.voiceCall.keepTalking', { name: assistant })}</span>
               </div>
-            ) : hearing ? (
-              <div>
-                {hearing}
-                <span className="voice-transcript__cursor" aria-hidden />
-              </div>
-            ) : (
-              <div>{text.live}</div>
             )}
           </div>
         )}
