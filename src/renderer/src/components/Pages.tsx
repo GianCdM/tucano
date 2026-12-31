@@ -4465,15 +4465,17 @@ function VoiceConversationCard(): ReactNode {
   const [liveOpen, setLiveOpen] = useState(false)
   // What can be picked: the basic lists at once, the provider's (read in the core, with the key) when they come.
   const [options, setOptions] = useState<RealtimeOptions>(() => basicRealtimeOptions(provider))
+  // realtimeOptions is admin-only; the card is shown to admins, but the effect checks too.
+  const admin = useStore(amAdmin)
   useEffect(() => {
-    if (!advanced) return
+    if (!advanced || !admin) return
     let live = true
     setOptions(basicRealtimeOptions(provider))
     if (hasKey && REALTIME_PROVIDER_DEFAULTS[provider].supported) void realtimeOptions(provider).then((o) => live && setOptions(o)).catch(() => {})
     return () => {
       live = false
     }
-  }, [advanced, provider, hasKey])
+  }, [advanced, admin, provider, hasKey])
 
   const apply = async (patch: Parameters<typeof realtimeConfigure>[0]): Promise<void> => {
     setSaving(true)
