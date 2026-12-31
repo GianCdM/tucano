@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { L, locale } from '../../../shared/lang'
 import { DEFAULT_REALTIME_PROVIDER, type RealtimeDispatchedRun } from '../../../shared/realtime'
+import { questionsOf } from '../../../shared/questions'
 import type { Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
 import { spanOf } from '../routine-runs'
@@ -130,10 +131,22 @@ export function checkPending(
   return { remaining, notes, changed }
 }
 
+// The questions themselves, with their options: they are on the card, not in the reply's text, so the call
+// relayed the text and said there was nothing to answer. The message id is what answer_question takes.
+export function askedNote(reply: Message, who: string): string {
+  const questions = questionsOf(reply.run)
+  if (!questions.length) return `[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`
+  const each = questions.map((q, i) => {
+    const options = q.options?.length ? ` Options: ${q.options.map((o, n) => `${n}) ${o.label}${o.recommended ? ' (recommended)' : ''}`).join('; ')}.` : ' (free answer)'
+    return `${questions.length > 1 ? `Question ${i + 1}: ` : ''}${trimForVoice(q.question, 200)}${options}`
+  })
+  return `[Agent update] ${who} asked (message ${reply.id}): ${each.join(' ')} Relay this aloud so the user can answer; to answer, say back what you will send and use answer_question once they confirm.`
+}
+
 function endNote(reply: Message, who: string, where: string): string {
   const status = reply.run?.status ?? 'done'
   if (status === 'waiting_approval') return `[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`
-  if (status === 'waiting_input') return `[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`
+  if (status === 'waiting_input') return askedNote(reply, who)
   if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') return `[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`
   return `[Agent update] ${who} finished in ${where}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`
 }

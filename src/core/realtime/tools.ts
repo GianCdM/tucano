@@ -1,96 +1,43 @@
-// Internal tool declarations exposed to the live voice receptionist.
-// Reuses Tucano's existing MCP tool naming so behavior stays consistent across surfaces.
+// The tools of a live voice call. Reading and answering are the MCP's own (core/mcp.ts), called as the person
+// in their short form for a call: the call takes their parameters as they are, its own words for what each is
+// for. What only a call has stays here: sending without waiting (the screen follows the request), what an agent
+// is on now, and hanging up.
 import { L } from '../../shared/lang'
 import type { RealtimeToolDecl } from '../../shared/realtime'
 
-export const buildRealtimeTools = (): RealtimeToolDecl[] => [
+export const VOICE_MCP_TOOLS = ['list_conversations', 'get_state', 'read_conversation', 'answer_question'] as const
+type VoiceMcpTool = (typeof VOICE_MCP_TOOLS)[number]
+
+const VOICE_WORDS: Record<VoiceMcpTool, string> = {
+  list_conversations: 'core.realtime.tool.listConversations.description',
+  get_state: 'core.realtime.tool.getState.description',
+  read_conversation: 'core.realtime.tool.readConversation.description',
+  answer_question: 'core.realtime.tool.answerQuestion.description'
+}
+
+// `mcpSchema`: the MCP tool's input schema by name (McpDoor.toolsFor). Each provider's adapter turns it
+// into what its API takes (core/realtime/gemini.ts).
+export const buildRealtimeTools = (mcpSchema: (name: string) => Record<string, unknown> | undefined): RealtimeToolDecl[] => [
   {
     name: 'send_message',
-    description:
-      L('core.realtime.tool.sendMessage.description'),
+    description: L('core.realtime.tool.sendMessage.description'),
     parameters: {
       type: 'object',
       properties: {
-        to: {
-          type: 'string',
-          description: L('core.realtime.tool.sendMessage.target')
-        },
-        text: {
-          type: 'string',
-          description: L('core.realtime.tool.sendMessage.text')
-        },
-        agents: {
-          type: 'array',
-          items: { type: 'string' },
-          description: L('core.realtime.tool.sendMessage.agents')
-        }
+        to: { type: 'string', description: L('core.realtime.tool.sendMessage.target') },
+        text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') },
+        agents: { type: 'array', items: { type: 'string' }, description: L('core.realtime.tool.sendMessage.agents') }
       },
       required: ['to', 'text']
     }
   },
-  {
-    name: 'read_conversation',
-    description: L('core.realtime.tool.readConversation.description'),
-    parameters: {
-      type: 'object',
-      properties: {
-        conversation: {
-          type: 'string',
-          description: L('core.realtime.tool.readConversation.conversation')
-        },
-        limit: {
-          type: 'integer',
-          description: L('core.realtime.tool.readConversation.limit')
-        }
-      },
-      required: ['conversation']
-    }
-  },
-  {
-    name: 'list_conversations',
-    description: L('core.realtime.tool.listConversations.description'),
-    parameters: {
-      type: 'object',
-      properties: {}
-    }
-  },
-  {
-    name: 'get_state',
-    description: L('core.realtime.tool.getState.description'),
-    parameters: {
-      type: 'object',
-      properties: {}
-    }
-  },
+  ...VOICE_MCP_TOOLS.map((name) => ({ name, description: L(VOICE_WORDS[name]), parameters: mcpSchema(name) ?? { type: 'object', properties: {} } })),
   {
     name: 'agent_activity',
     description: L('core.realtime.tool.agentActivity.description'),
     parameters: {
       type: 'object',
-      properties: {
-        agent: {
-          type: 'string',
-          description: L('core.realtime.tool.agentActivity.agent')
-        }
-      }
-    }
-  },
-  {
-    name: 'answer_question',
-    description: L('core.realtime.tool.answerQuestion.description'),
-    parameters: {
-      type: 'object',
-      properties: {
-        message: {
-          type: 'string',
-          description: L('core.realtime.tool.answerQuestion.message')
-        },
-        text: {
-          type: 'string',
-          description: L('core.realtime.tool.answerQuestion.text')
-        }
-      },
-      required: ['message', 'text']
+      properties: { agent: { type: 'string', description: L('core.realtime.tool.agentActivity.agent') } }
     }
   },
   {
@@ -98,12 +45,7 @@ export const buildRealtimeTools = (): RealtimeToolDecl[] => [
     description: L('core.realtime.tool.endConversation.description'),
     parameters: {
       type: 'object',
-      properties: {
-        reason: {
-          type: 'string',
-          description: L('core.realtime.tool.endConversation.reason')
-        }
-      }
+      properties: { reason: { type: 'string', description: L('core.realtime.tool.endConversation.reason') } }
     }
   }
 ]

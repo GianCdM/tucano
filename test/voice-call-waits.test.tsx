@@ -16,7 +16,7 @@ vi.mock('../src/renderer/src/store', () => ({
 }))
 vi.mock('../src/renderer/src/voice', () => ({ canRecord: () => true }))
 
-import { activityNotes, AGENT_SLOW_MS, checkPending, idleLimitMs, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
+import { activityNotes, AGENT_SLOW_MS, askedNote, checkPending, idleLimitMs, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
 import { GeminiWebSocketTransport } from '../src/renderer/src/realtime/gemini-ws'
 import type { Message } from '../src/shared/types'
 
@@ -147,6 +147,21 @@ describe('a request concludes when its work does', () => {
     const onJob = { 'dm-nina': [{ ...reply('r1', 'ok', 'done', 30_000), run: { status: 'done', job: 'other' } as unknown as Message['run'] }] }
     checkPending([p], onJob, name, 31_000, new Set(), (job) => (asked.push(job), 'working'))
     expect(asked).toEqual(['other'])
+  })
+})
+
+describe('a question asked on a request', () => {
+  it('is told with its questions and options, and the message to answer, not the text of the reply', () => {
+    const reply = { id: 'r9', conversationId: 'c1', author: { kind: 'agent', id: 'n' }, text: 'Antes de seguir, duas perguntas.', at: 1, run: { status: 'waiting_input', steps: [], questions: [
+      { question: 'Qual tempo?', kind: 'single', options: [{ label: '5 min' }, { label: '8 min', recommended: true }] },
+      { question: 'Algum detalhe?', kind: 'text' }
+    ] } } as Message
+    const note = askedNote(reply, 'Edu')
+    expect(note).toContain('message r9')
+    expect(note).toContain('Question 1: Qual tempo? Options: 0) 5 min; 1) 8 min (recommended).')
+    expect(note).toContain('Question 2: Algum detalhe? (free answer)')
+    expect(note).not.toContain('duas perguntas')
+    expect(note).toContain('once they confirm')
   })
 })
 

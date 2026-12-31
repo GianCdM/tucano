@@ -35,6 +35,21 @@ async function requestToken(
   return { status: res.status, data }
 }
 
+// A function's parameters in the Live API are its OpenAPI subset, not JSON Schema: a key outside it (the MCP's
+// schemas all say additionalProperties: false) fails the session's setup. Kept: the keys the API documents.
+const SCHEMA_KEYS = new Set(['type', 'format', 'title', 'description', 'nullable', 'enum', 'maxItems', 'minItems', 'properties', 'required', 'minProperties', 'maxProperties', 'minLength', 'maxLength', 'pattern', 'example', 'anyOf', 'propertyOrdering', 'default', 'items', 'minimum', 'maximum'])
+export function geminiSchema(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(geminiSchema)
+  if (!v || typeof v !== 'object') return v
+  const out: Record<string, unknown> = {}
+  for (const [k, x] of Object.entries(v)) {
+    if (!SCHEMA_KEYS.has(k)) continue
+    // Under properties the keys are the parameters' names, any of them.
+    out[k] = k === 'properties' && x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([name, p]) => [name, geminiSchema(p)])) : k === 'items' || k === 'anyOf' ? geminiSchema(x) : x
+  }
+  return out
+}
+
 export const geminiProvider: RealtimeProvider = {
   id: 'gemini',
   defaultModel: REALTIME_PROVIDER_DEFAULTS.gemini.defaultModel,
@@ -82,7 +97,7 @@ export const geminiProvider: RealtimeProvider = {
       conversationId: input.conversationId,
       systemPrompt: input.systemPrompt,
       recentTurns: input.recentTurns,
-      tools: input.tools,
+      tools: input.tools.map((t) => ({ ...t, parameters: geminiSchema(t.parameters) as Record<string, unknown> })),
       compressionTokens: input.compressionTokens
     }
   }

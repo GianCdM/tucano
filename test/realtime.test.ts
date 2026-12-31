@@ -4,7 +4,16 @@ import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigVie
 import { setLang } from '../src/shared/lang'
 import type { Agent, Message, Settings } from '../src/shared/types'
 import type { Snapshot } from '../src/shared/rpc'
+import { geminiSchema } from '../src/core/realtime/gemini'
 import { bootCore } from './helpers/core'
+
+// What a tool read through the MCP said: its fenced JSON, as the call gets it.
+type ToolRes = { ok: boolean; error?: string; output?: { result?: string } }
+const said = <T>(r: ToolRes): T => {
+  const t = r.output?.result ?? ''
+  const open = /\nBEGIN CONTENT [0-9a-f]+\n/.exec(t)
+  return JSON.parse(open ? t.slice(open.index + open[0].length, t.lastIndexOf('\nEND CONTENT')) : t) as T
+}
 
 const makeAgent = (overrides: Partial<Agent> & { id: string; handle: string; name: string }): Agent => ({
   role: 'Generalist',
@@ -35,9 +44,19 @@ describe('realtime voice helpers', () => {
 
   it('localizes live voice tool descriptions with the active language', () => {
     setLang('pt')
-    expect(buildRealtimeTools()[0]?.description).toContain('Envia')
+    expect(buildRealtimeTools(() => undefined)[0]?.description).toContain('Envia')
     setLang('en')
-    expect(buildRealtimeTools()[0]?.description).toContain('Sends')
+    expect(buildRealtimeTools(() => undefined)[0]?.description).toContain('Sends')
+  })
+
+  it("takes the MCP's own parameters for reading and answering, as the Live API takes them", () => {
+    const mcp = { type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } }, additionalProperties: false } } }, required: ['message'], additionalProperties: false }
+    const tools = buildRealtimeTools((n) => (n === 'answer_question' ? mcp : undefined))
+    expect(tools.map((t) => t.name)).toEqual(['send_message', 'list_conversations', 'get_state', 'read_conversation', 'answer_question', 'agent_activity', 'end_conversation'])
+    expect(tools.find((t) => t.name === 'answer_question')?.parameters).toBe(mcp)
+    // The Live API's parameters are an OpenAPI subset: additionalProperties, anywhere, fails the setup.
+    expect(JSON.stringify(geminiSchema(mcp))).not.toContain('additionalProperties')
+    expect(geminiSchema(mcp)).toEqual({ type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } } } } }, required: ['message'] })
   })
 
   it('resolves per-provider context presets and custom overrides', () => {
@@ -348,29 +367,41 @@ describe('realtime RPC integration in core', () => {
     expect(channelGrant.recentTurns.some((t) => t.text === 'Contexto do canal pesquisa')).toBe(true)
 
     // Stage 3: internal tools (list_conversations, get_state, read_conversation, send_message)
-    const listed = await client.call<{ ok: boolean; output?: { conversations: Array<{ name: string }> } }>('realtimeCallTool', {
+    const listed = await client.call<ToolRes>('realtimeCallTool', {
       conversationId: grant.conversationId,
       name: 'list_conversations',
       args: {}
     })
     expect(listed.ok).toBe(true)
-    expect(listed.output?.conversations.some((c) => c.name === '#pesquisa')).toBe(true)
+    expect(said<Array<{ name: string }>>(listed).some((c) => c.name === '#pesquisa')).toBe(true)
 
-    const stateRes = await client.call<{ ok: boolean; output?: { channels: Array<{ name: string }> } }>('realtimeCallTool', {
+    const stateRes = await client.call<ToolRes>('realtimeCallTool', {
       conversationId: grant.conversationId,
       name: 'get_state',
       args: {}
     })
     expect(stateRes.ok).toBe(true)
-    expect(stateRes.output?.channels.some((c) => c.name === '#pesquisa')).toBe(true)
+    const state = said<{ channels: Array<{ name: string }>; agents: Array<Record<string, unknown>> }>(stateRes)
+    expect(state.channels.some((c) => c.name === '#pesquisa')).toBe(true)
+    // The short form of a call: who is who, never each agent's instructions (they filled the call's context).
+    expect(state.agents.length).toBeGreaterThan(0)
+    expect(state.agents.every((a) => !('instructions' in a) && !('skills' in a))).toBe(true)
 
-    const readRes = await client.call<{ ok: boolean; output?: { messages: Array<{ text: string }> } }>('realtimeCallTool', {
+    const readRes = await client.call<ToolRes>('realtimeCallTool', {
       conversationId: grant.conversationId,
       name: 'read_conversation',
       args: { conversation: '#pesquisa', limit: 5 }
     })
     expect(readRes.ok).toBe(true)
-    expect(readRes.output?.messages.some((m) => m.text === 'Contexto do canal pesquisa')).toBe(true)
+    // The call's own lines are already the model's: read again, they pushed the rest out.
+    expect(said<{ messages: Array<{ text: string }> }>(readRes).messages.some((m) => m.text === 'Contexto do canal pesquisa')).toBe(false)
+    await client.call('sendMessage', { conversationId: channelId, text: `Escrito no canal ${'x'.repeat(700)}` })
+    await vi.waitFor(async () => {
+      const again = said<{ messages: Array<{ text: string }> }>(await client.call<ToolRes>('realtimeCallTool', { conversationId: grant.conversationId, name: 'read_conversation', args: { conversation: '#pesquisa' } }))
+      const typed = again.messages.find((m) => m.text.startsWith('Escrito no canal'))
+      expect(typed?.text.length).toBe(600) // cut for a call, with its end marked
+      expect(typed?.text.endsWith('…')).toBe(true)
+    })
 
     // In a channel only a named agent answers (with more than one person the router stays out), so a
     // request sent there without one was posted and answered by no one, while Eco said it was monitoring.
@@ -439,10 +470,9 @@ describe('realtime RPC integration in core', () => {
     // Reading a channel shows thread replies, marked with what they answer: Eco said nobody had answered
     // while the reply sat in the thread.
     await client.call('sendMessage', { conversationId: teamId, text: 'Resposta na thread', threadId: requestId })
-    type ReadRes = { ok: boolean; output?: { messages: Array<{ id: string; text: string; reply_to?: string }> } }
     await vi.waitFor(async () => {
-      const readTeam = await client.call<ReadRes>('realtimeCallTool', { conversationId: teamId, name: 'read_conversation', args: { conversation: '#time' } })
-      expect(readTeam.output?.messages).toContainEqual(expect.objectContaining({ text: 'Resposta na thread', reply_to: requestId }))
+      const readTeam = await client.call<ToolRes>('realtimeCallTool', { conversationId: teamId, name: 'read_conversation', args: { conversation: '#time' } })
+      expect(said<{ messages: Array<{ text: string; thread?: string }> }>(readTeam).messages).toContainEqual(expect.objectContaining({ text: 'Resposta na thread', thread: requestId }))
     })
 
     // A handle already in the text counts as named, and is not written twice.

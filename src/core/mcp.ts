@@ -21,6 +21,8 @@ import { FELT_LOOK } from '../shared/felt'
 export interface McpCaller {
   person: { id: string; name: string; role: string }
   key: HarnessKey
+  // A live voice call (core/realtime) reading through the same tools: shorter answers, said aloud.
+  surface?: 'voice'
 }
 
 // One line of what ran (list_runs).
@@ -71,8 +73,8 @@ export interface McpHttpOut {
 }
 
 type Json = Record<string, unknown>
-type Args = Record<string, unknown>
-interface ToolResult {
+export type Args = Record<string, unknown>
+export interface ToolResult {
   content: { type: 'text'; text: string }[]
   isError?: boolean
 }
@@ -86,6 +88,13 @@ interface Tool {
 
 export const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05']
 export const MAX_WAIT_SECONDS = 45
+// read_conversation: the replies a page shows of each thread (with how many it has), and how many old threads
+// answered again lately it brings into the latest page.
+const THREAD_SHOWN = 3
+const LATE_THREADS = 5
+// Read for a voice call: fewer messages, each cut, so what is said aloud stays short.
+const VOICE_READ = 10
+const VOICE_TEXT = 600
 const POLL_MS = 1000
 const MAX_BODY = 256 * 1024
 
@@ -310,6 +319,13 @@ export class McpDoor {
     return answer === undefined ? out(202) : out(200, answer)
   }
 
+  // One tool called from inside the Tucano (a voice call), as tools/call would: the key's level, then the tool.
+  async callTool(name: string, args: Args, who: McpCaller): Promise<ToolResult> {
+    const r = await this.rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, who)
+    const error = r?.['error'] as { message?: string } | undefined
+    return error ? { content: [{ type: 'text', text: error.message ?? 'It failed.' }], isError: true } : (r?.['result'] as ToolResult)
+  }
+
   // One JSON-RPC message: its answer, or nothing for a notification.
   async rpc(msg: unknown, who: McpCaller): Promise<Json | undefined> {
     const m = (msg && typeof msg === 'object' ? msg : {}) as Json
@@ -492,6 +508,19 @@ export class McpDoor {
         inputSchema: schema({}),
         run: async (_a, who) => {
           const snap = await this.snap(who)
+          const pending = {
+            pending_questions: snap.inbox.questions.map((q) => pendingQuestionView(snap, q, d.message(q.id)?.run)),
+            pending_approvals: snap.inbox.approvals.map((ap) => pendingApprovalView(snap, ap, d.message(ap.messageId)?.threadId))
+          }
+          // A call holds what it reads for the rest of the call, paid again each turn: who is who and what
+          // waits, not each agent's instructions, skills and connectors (13k tokens on a real team).
+          if (who.surface === 'voice') {
+            return fenced({
+              agents: snap.agents.filter((a) => a.kind !== 'tuca' && !a.archived).map((a) => ({ id: a.id, name: a.name, handle: `@${a.handle}`, role: a.role })),
+              channels: channels(snap).map((c) => ({ id: c.id, name: `#${c.name}`, topic: c.topic ?? '', members: c.members.map((id) => agentName(snap, id)) })),
+              ...pending
+            })
+          }
           const you = snap.people.find((p) => p.id === snap.you)
           return fenced({
             tucano: snap.settings.workspaceName,
@@ -502,8 +531,7 @@ export class McpDoor {
             skills: snap.skills.filter((k) => k.state !== 'archived').map((k) => ({ id: k.id, name: k.name, description: k.description, state: k.state, agents: k.agents.length ? k.agents.map((id) => agentName(snap, id)) : 'all', ...(k.source ? { linked_from: k.source } : {}) })),
             connectors: snap.connectors.map((c) => ({ id: c.id, name: c.name, status: c.status, tools: c.tools.map((t) => ({ name: t.name, enabled: t.enabled, class: t.cls, ...(t.highRisk ? { high_risk: true } : {}) })) })),
             people: snap.people.map((p) => ({ name: p.name, role: p.role })),
-            pending_questions: snap.inbox.questions.map((q) => pendingQuestionView(snap, q, d.message(q.id)?.run)),
-            pending_approvals: snap.inbox.approvals.map((ap) => pendingApprovalView(snap, ap, d.message(ap.messageId)?.threadId)),
+            ...pending,
             models: d.models(),
             default_model: d.newAgent().modelId
           })
@@ -533,42 +561,86 @@ export class McpDoor {
       {
         name: 'read_conversation',
         level: 'read',
-        description: 'The latest messages of a channel or a DM, oldest first. For older ones, pass "before" (the "at" of the oldest message you have).',
+        description: 'The latest messages of a channel or a DM, oldest first, each thread with its first message and its latest replies (thread_replies says how many it has: read them all with "thread"). For older ones, pass "before" (the older_before it returned).',
         inputSchema: schema(
           {
             conversation: s('A channel ("#vendas" or its id), or an agent\'s name for its DM.'),
             limit: { type: 'integer', minimum: 1, maximum: 100, description: 'How many messages (default 30).' },
-            before: { type: 'integer', description: 'Only messages before this time (ms since 1970).' }
+            before: { type: 'integer', description: 'Only messages before this time (ms since 1970).' },
+            thread: s('Optional: the id of a thread\'s first message, to read that whole thread.')
           },
           ['conversation']
         ),
         run: async (a, who) => {
+          const voice = who.surface === 'voice'
           const snap = await this.snap(who)
-          const ref = need(a, 'conversation', 200)
-          const conversationId = await this.conversationOf(who, snap, ref)
-          const limit = num(a, 'limit', 1, 100) ?? 30
-          const before = num(a, 'before', 0, Number.MAX_SAFE_INTEGER) ?? this.now() + 1
-          const page = await call(who, 'olderMessages', { conversationId, before })
-          const messages = page.messages.filter((m) => !m.id.startsWith('heritage:')).slice(-limit)
-          return fenced({
-            conversation: placeName(snap, conversationId),
-            messages: messages.map((m) => ({
-              id: m.id,
-              at: m.at,
-              time: new Date(m.at).toISOString(),
-              author: m.author.kind === 'person' ? personName(snap, m.author.id) : m.author.kind === 'agent' ? agentName(snap, m.author.id) : m.author.kind === 'routine' ? `routine ${m.routine?.name ?? ''}`.trim() : m.author.kind === 'voice' ? L('core.realtime.voiceName') : 'Tucano',
-              ...(m.threadId ? { thread: m.threadId } : {}),
-              text: m.text,
-              ...(m.run?.result ? { result_card: cardText(m.run.result) } : {}),
-              ...(m.run && m.run.status !== 'done' ? { status: m.run.status } : {}),
-              ...(m.run?.status === 'waiting_input' && questionsOf(m.run).length
-                ? { question: questionHeadline(questionsOf(m.run)), questions: questionsOf(m.run), ...(m.run.answers ? { answers: m.run.answers } : {}) }
-                : {}),
-              ...approvalOf(snap, m),
-              ...(m.run?.error ? { error: m.run.error } : {})
-            })),
-            ...(messages.length ? { older_before: messages[0]!.at } : {})
+          const conversationId = await this.conversationOf(who, snap, need(a, 'conversation', 200))
+          const limit = num(a, 'limit', 1, 100) ?? (voice ? VOICE_READ : 30)
+          // A call's own lines are in the model's context already: read again, they pushed the rest out.
+          const kept = (m: Message): boolean => !m.id.startsWith('heritage:') && !(voice && m.voiceSessionId)
+          const view = (m: Message, extra: Json = {}): Json => ({
+            id: m.id,
+            at: m.at,
+            time: new Date(m.at).toISOString(),
+            author: m.author.kind === 'person' ? personName(snap, m.author.id) : m.author.kind === 'agent' ? agentName(snap, m.author.id) : m.author.kind === 'routine' ? `routine ${m.routine?.name ?? ''}`.trim() : m.author.kind === 'voice' ? L('core.realtime.voiceName') : 'Tucano',
+            ...(m.threadId ? { thread: m.threadId } : {}),
+            // Said aloud, a whole long reply is too much: the card and the questions are never cut.
+            text: voice && m.text.length > VOICE_TEXT ? `${m.text.slice(0, VOICE_TEXT - 1)}…` : m.text,
+            ...(m.run?.result ? { result_card: cardText(m.run.result) } : {}),
+            ...(m.run && m.run.status !== 'done' ? { status: m.run.status } : {}),
+            ...(m.run?.status === 'waiting_input' && questionsOf(m.run).length
+              ? { question: questionHeadline(questionsOf(m.run)), questions: questionsOf(m.run), ...(m.run.answers ? { answers: m.run.answers } : {}) }
+              : {}),
+            ...approvalOf(snap, m),
+            ...(m.run?.error ? { error: m.run.error } : {}),
+            ...extra
           })
+          const conversation = placeName(snap, conversationId)
+
+          const threadId = str(a, 'thread', 100)
+          if (threadId) {
+            const [root, ...replies] = (await call(who, 'threadMessages', { rootId: threadId })).filter(kept)
+            if (!root || root.conversationId !== conversationId || root.threadId) fail(`No thread ${threadId} in ${conversation}.`)
+            return fenced({ conversation, thread: threadId, messages: [root!, ...replies.slice(Math.max(0, replies.length - (limit - 1)))].map((m) => view(m)) })
+          }
+
+          // A page holds the messages outside threads, each with its replies (olderMessages, as the screen pages).
+          const given = num(a, 'before', 0, Number.MAX_SAFE_INTEGER)
+          const page = (await call(who, 'olderMessages', { conversationId, before: given ?? this.now() + 1 })).messages.filter(kept)
+          const units = page.filter((m) => !m.threadId).map((root) => ({ root, replies: [] as Message[], late: false }))
+          const of = new Map(units.map((u) => [u.root.id, u]))
+          for (const m of page) if (m.threadId) of.get(m.threadId)?.replies.push(m)
+          // A reply just now in a thread begun before the page: not in it (it goes by when the thread began),
+          // yet it is the latest thing said there. Read as the screen reads a thread, with who may see what.
+          if (given === undefined && units.length) {
+            const late = [...new Set(d.messagesAfter(conversationId, units[0]!.root.at).flatMap((m) => (m.threadId && !of.has(m.threadId) ? [m.threadId] : [])))].slice(-LATE_THREADS)
+            for (const rootId of late) {
+              const [root, ...replies] = (await call(who, 'threadMessages', { rootId })).filter(kept)
+              if (root && root.conversationId === conversationId && !root.threadId) units.push({ root, replies, late: true })
+            }
+          }
+          // The latest first, a thread counting as its first message and its latest replies: cut by message,
+          // a reply came without what it answers, and one long thread took the whole page.
+          const said = (m: Message): number => m.run?.endedAt ?? m.at
+          const last = (u: (typeof units)[number]): number => Math.max(said(u.root), ...u.replies.map(said))
+          const picked: { unit: (typeof units)[number]; shown: Message[] }[] = []
+          let room = limit
+          for (const unit of [...units].sort((x, y) => last(y) - last(x))) {
+            const want = Math.min(THREAD_SHOWN, unit.replies.length)
+            if (room < 1 || (picked.length && 1 + want > room)) break
+            picked.push({ unit, shown: unit.replies.slice(unit.replies.length - Math.min(want, room - 1)) })
+            room -= 1 + Math.min(want, room - 1)
+          }
+          picked.reverse()
+          const messages = picked.flatMap(({ unit, shown }) => [
+            view(unit.root, unit.replies.length > shown.length ? { thread_replies: unit.replies.length } : {}),
+            ...shown.map((m) => view(m))
+          ])
+          // The next page starts after the newest first message left out, or before the oldest one shown.
+          const left = units.filter((u) => !u.late && !picked.some((p) => p.unit === u))
+          const shownRoots = picked.filter((p) => !p.unit.late).map((p) => p.unit.root.at)
+          const olderBefore = left.length ? Math.max(...left.map((u) => u.root.at)) + 1 : shownRoots.length ? Math.min(...shownRoots) : undefined
+          return fenced({ conversation, messages, ...(olderBefore !== undefined ? { older_before: olderBefore } : {}) })
         }
       },
       {

@@ -16,7 +16,7 @@ import type { RealtimeProvider } from './provider'
 
 export { buildRealtimeContext, requestState, selectRecentTurns, type VoiceRequest } from './context'
 export { geminiProvider } from './gemini'
-export { buildRealtimeTools } from './tools'
+export { buildRealtimeTools, VOICE_MCP_TOOLS } from './tools'
 export type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'
 
 const PROVIDERS: Partial<Record<RealtimeProviderId, RealtimeProvider>> = {
