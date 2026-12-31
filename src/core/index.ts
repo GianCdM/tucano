@@ -4,6 +4,10 @@
 import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
+import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
+import { mentioned } from './context'
+import { agentActivity } from './agent-activity'
+import { basicRealtimeOptions, chosenModel, DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult, type VoiceProviderSettings } from '../shared/realtime'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,13 +16,13 @@ import { isLimited, localUrl, resolveLocal, type LocalReach } from './local-path
 import { basename, join, resolve, sep } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { MessagePortMain } from 'electron'
-import { L, inLang, isLang, lang, langOf, locale, setLang, type Lang } from '../shared/lang'
+import { L, LANGS, inLang, isLang, lang, langOf, locale, setLang, type Lang } from '../shared/lang'
 import { isPersonPicture } from '../shared/person-picture'
 import { validateWorkspacePicture } from '../shared/workspace-picture'
 import { errorFor, errorKind, UserError } from '../shared/errors'
 import type { Api, CoreEvent, Method, Params, Request, Wire } from '../shared/rpc'
 import { limitError, paramsError } from '../shared/rpc-shapes'
-import { ACCOUNT_ENGINES, ENGINE_IDS, CONNECT_ACCOUNT, accountsOn, claudeWindows, type CodexQuota, EXECUTION_DAYS, EXECUTION_MAX_DAYS, applyOrder, proposalsOf, type AgentChanges, type AgentDraft, type LentFolder, type Conversation, inChannel, pairName, type Proposal, type ProposalsResult, type UndoInfo, channelName, ENGINES, inQuietHours, modelInfo, personScope, rememberModels, scopePerson, usable, type Account, type Agent, type BrowserReply, type BrowserSession, type BrowserSessions, type Message, type Step, type EngineId, type EngineStatus, type Person, type NodeInfo, type Routine, routineCap, type Settings, type Task, type TracesView, isTeam, skillAgentsFor, lastFollower, lastFollowerError, MAX_TASK_TITLE, MAX_TASK_NOTES, type WikiChange, type WikiSource } from '../shared/types'
+import { ACCOUNT_ENGINES, ENGINE_IDS, CONNECT_ACCOUNT, accountsOn, claudeWindows, type CodexQuota, EXECUTION_DAYS, EXECUTION_MAX_DAYS, applyOrder, proposalsOf, type AgentChanges, type AgentDraft, asSaid, type LentFolder, type Conversation, inChannel, pairName, type Proposal, type ProposalsResult, type UndoInfo, channelName, ENGINES, inQuietHours, modelInfo, personScope, rememberModels, scopePerson, usable, type Account, type Agent, type BrowserReply, type BrowserSession, type BrowserSessions, type Message, type Step, type EngineId, type EngineStatus, type Person, type NodeInfo, type Routine, routineCap, type Settings, type Task, type TracesView, isTeam, skillAgentsFor, lastFollower, lastFollowerError, MAX_TASK_TITLE, MAX_TASK_NOTES, type WikiChange, type WikiSource } from '../shared/types'
 import { agentOwner, channelEditError, shareComputer as shareComputerFor, cleanName, dmOwner, hashSecret, Hub, MAX_NAME, mayEditChannel, nameLongError, nameTakenError, People, personHandles, routineDetail, stripInvisible, type Purged, type ServerView } from './people'
 import { restricted } from '../shared/access'
 import { mayDeleteMessage, mayEditMessage } from '../shared/message-rights'
@@ -489,6 +493,11 @@ const settleClassifiers = (patch: Partial<Settings>): ClassifierConfig[] => {
   return gone
 }
 
+const realtimeKeyMap = (): Record<RealtimeProviderId, boolean> => ({
+  gemini: db.getSecret(realtimeSecret('gemini')) !== undefined,
+  openai: db.getSecret(realtimeSecret('openai')) !== undefined
+})
+
 const settings = (): Settings => {
   const s = db.getSettings(DEFAULTS)
   setLang(s.language)
@@ -499,6 +508,7 @@ const settings = (): Settings => {
     classifiers,
     classifierJobs: classifierJobsOf(stored),
     classifierKeys: Object.fromEntries(classifiers.map((c) => [c.id, classifierKeySaved(c)])),
+    realtimeKeys: realtimeKeyMap(),
     engines: withChoice({ ...engines, endpoint: endpointStatus(s.endpoint) }, s.harnesses),
     ...(s.endpoint ? { endpoint: { ...s.endpoint, hasKey: db.getSecret(ENDPOINT_SECRET) !== undefined } } : {}),
     jevKey: classifiers.some((c) => c.provider === 'typesafe' && classifierKeySaved(c)),
@@ -863,6 +873,8 @@ const usageError = (area: 'turn' | 'action' | 'connector' | 'engine', e: unknown
 // A person did something, by the name of the call and nothing it carried; the same thing again within a minute (a
 // page that saves as it's typed) is one. A change of settings says which ones, never to what.
 const DID_EVERY_MS = 60_000
+// How far back a new voice call is told about the requests calls sent (realtimeStart).
+const VOICE_REQUESTS_MS = 3 * 3_600_000
 const lastDid = new Map<string, number>()
 function usageDid(person: Person, method: Method, params: unknown): void {
   try {
@@ -4440,7 +4452,255 @@ const api: Handlers = {
   },
   cancelTranscribe: ({ id }) => transcriber.cancel(id),
 
-  updateSettings: ({ patch: { jevKey: _computed, classifierKeys: _computedKeys, telegram: _phone, accounts: _own, endpoint: _endpoint, telemetryOn: _usageOn, telemetryLock: _usageLock, ...all } }, ctx) => {
+  realtimeStatus: async (_p, ctx) => {
+    const existing = db.conversations().find(
+      (c) =>
+        !c.archived &&
+        c.kind === 'channel' &&
+        c.name === REALTIME_CONVERSATION_NAME &&
+        c.people?.length === 1 &&
+        c.people[0]!.id === ctx.person.id
+    )
+    return buildRealtimeConfigView(settings().realtime, realtimeKeyMap(), existing?.id)
+  },
+
+  realtimeConfigure: async ({ enabled, provider, apiKey, clearKey, idleTimeoutSec, providerSettings }, ctx) => {
+    const current = settings().realtime ?? {}
+    const nextProvider: RealtimeProviderId =
+      provider && isRealtimeProvider(provider)
+        ? provider
+        : current.provider && isRealtimeProvider(current.provider)
+          ? current.provider
+          : DEFAULT_REALTIME_PROVIDER
+
+    if (clearKey) {
+      await secrets.set(realtimeSecret(nextProvider), undefined)
+    } else if (apiKey !== undefined) {
+      const trimmed = apiKey.trim()
+      await secrets.set(realtimeSecret(nextProvider), trimmed || undefined)
+    }
+
+    const nextProviders = { ...(current.providers ?? {}) }
+    if (providerSettings) {
+      const merged: VoiceProviderSettings = { ...(nextProviders[nextProvider] ?? {}), ...sanitizeProviderSettings(providerSettings) }
+      // An emptied field goes back to the default: sanitizing drops the empty value, and the merge kept the old one.
+      for (const k of ['model', 'voice'] as const) if (typeof providerSettings[k] === 'string' && !providerSettings[k].trim()) delete merged[k]
+      nextProviders[nextProvider] = merged
+    }
+
+    const next: RealtimeSettings = {
+      ...current,
+      ...(enabled !== undefined ? { enabled } : {}),
+      provider: nextProvider,
+      ...(idleTimeoutSec !== undefined ? { idleTimeoutSec: resolveIdleTimeoutSec(idleTimeoutSec) } : {}),
+      providers: nextProviders
+    }
+    db.setSettings({ realtime: next })
+    emit({ type: 'settings', settings: settings() })
+
+    const existing = db.conversations().find(
+      (c) =>
+        !c.archived &&
+        c.kind === 'channel' &&
+        c.name === REALTIME_CONVERSATION_NAME &&
+        c.people?.length === 1 &&
+        c.people[0]!.id === ctx.person.id
+    )
+    return buildRealtimeConfigView(next, realtimeKeyMap(), existing?.id)
+  },
+
+  // The models and voices to pick, asked of the provider here: the key never goes to the window. Without a key,
+  // or with the provider unreachable, the basic lists.
+  realtimeOptions: async ({ provider }) => {
+    const apiKey = await secrets.get(realtimeSecret(provider))
+    const impl = REALTIME_PROVIDER_DEFAULTS[provider].supported ? getRealtimeProvider(provider) : undefined
+    if (!apiKey || !impl) return basicRealtimeOptions(provider)
+    return impl.listOptions(apiKey, settings().language === 'en' ? 'en-US' : 'pt-BR')
+  },
+
+  realtimeStart: async ({ conversationId } = {}, ctx) => {
+    const s = settings()
+    const cfg = s.realtime ?? {}
+    const providerId: RealtimeProviderId =
+      cfg.provider && isRealtimeProvider(cfg.provider) ? cfg.provider : DEFAULT_REALTIME_PROVIDER
+    const provider = getRealtimeProvider(providerId)
+    const apiKey = await secrets.get(realtimeSecret(providerId))
+    if (!apiKey) throw new Error(L('core.realtime.apiKeyMissing'))
+
+    let convId = conversationId
+    let isDedicated = false
+    if (convId) {
+      reach(ctx, convId)
+    } else {
+      isDedicated = true
+      const existing = db.conversations().find(
+        (c) =>
+          !c.archived &&
+          c.kind === 'channel' &&
+          c.name === REALTIME_CONVERSATION_NAME &&
+          c.people?.length === 1 &&
+          c.people[0]!.id === ctx.person.id
+      )
+      if (existing) {
+        convId = existing.id
+      } else {
+        convId = randomUUID()
+        db.createConversation({
+          id: convId,
+          kind: 'channel',
+          name: REALTIME_CONVERSATION_NAME,
+          label: L('core.realtime.conversationTitle'),
+          members: [],
+          createdBy: ctx.person.id,
+          people: [{ id: ctx.person.id, since: 0 }]
+        })
+        db.setProactive(convId, false)
+        grantOwnChannel(db, ctx.person, convId)
+        emitConversations([convId])
+      }
+    }
+
+    const pSettings = cfg.providers?.[providerId]
+    const resolvedCtx = resolveVoiceContext(providerId, pSettings)
+    const visibleAgents = agentsFor(db, ctx.person, db.agents())
+    const conv = db.conversation(convId)
+    // When opened inside a channel or DM, scope the primary context and agent list to that place
+    // so the receptionist speaks with the right context; from Settings, use the full visible team.
+    let contextAgents = visibleAgents
+    let activePlace: string | undefined
+    let inChannel = false
+    if (!isDedicated && conv) {
+      if (conv.kind === 'dm') {
+        const dmAgent = visibleAgents.find((a) => a.id === conv.name)
+        if (dmAgent) {
+          contextAgents = [dmAgent]
+          activePlace = L('core.realtime.placeDm', { name: dmAgent.name, handle: dmAgent.handle })
+        }
+      } else if (conv.kind === 'channel' && conv.name !== REALTIME_CONVERSATION_NAME) {
+        const memberSet = new Set(conv.members)
+        const channelAgents = visibleAgents.filter((a) => memberSet.has(a.id))
+        if (channelAgents.length > 0) {
+          contextAgents = channelAgents
+          inChannel = true
+        }
+        const topic = conv.topic?.trim() ? ` — ${conv.topic.trim()}` : ''
+        activePlace = L('core.realtime.placeChannel', { name: `#${conv.name}${topic}` })
+      }
+    }
+
+    const all = db.messages()
+    const history = all.filter((m) => m.conversationId === convId)
+    // The requests sent by voice lately, wherever they went, and how each stands now: a new call had only
+    // the spoken lines (replies in threads left out), so it went on saying it was waiting on answered ones.
+    // Those are the messages a call posted through send_message: the person's, marked via voice (in
+    // whichever language it was then), outside any spoken block.
+    const viaVoice = new Set(LANGS.map((l) => inLang(l, () => L('core.realtime.viaVoice'))))
+    const now = Date.now()
+    const requests: VoiceRequest[] = []
+    for (const m of all) {
+      if (m.author.kind !== 'person' || m.author.id !== ctx.person.id || m.voiceSessionId || !m.via || !viaVoice.has(m.via)) continue
+      if (m.at < now - VOICE_REQUESTS_MS) continue
+      const c = db.conversation(m.conversationId)
+      if (!c || c.archived || people.conversationError(ctx.person, c.id)) continue
+      const dmAgent = c.kind === 'dm' ? visibleAgents.find((a) => a.id === c.name) : undefined
+      const called = dmAgent ? [dmAgent] : mentioned(m.text, visibleAgents.filter((a) => c.members.includes(a.id)))
+      for (const a of called.length ? called : [undefined]) {
+        requests.push({
+          messageId: m.id,
+          conversationId: c.id,
+          targetName: dmAgent ? dmAgent.name : `#${c.name}`,
+          ...(a ? { agentId: a.id, agentName: a.name } : {}),
+          at: m.at,
+          text: m.text,
+          ...requestState(m, a?.id, all)
+        })
+      }
+    }
+    const recentRequests = requests.sort((a, b) => a.at - b.at).slice(-6)
+    // Still open: the call waits on these as on its own. One nobody took in a while is only reported.
+    const openRequests = recentRequests
+      .filter((r) => r.state === 'working' || (r.state === 'not_started' && now - r.at < 10 * 60_000))
+      .map(({ messageId, conversationId, targetName, agentId, agentName, at }) => ({ messageId, conversationId, targetName, ...(agentId ? { agentId } : {}), ...(agentName ? { agentName } : {}), at }))
+    // What the agents here and on the open requests are on as the call starts: asked what one was doing, a call
+    // answered from a line said minutes before.
+    const onRequests = openRequests.flatMap((r) => (r.agentId ? [r.agentId] : []))
+    const activity = agentActivity(
+      { agents: visibleAgents, messages: all, conversation: (id) => db.conversation(id, ctx.person.id), message: (id) => db.message(id), canSee: (id) => !people.conversationError(ctx.person, id) },
+      [...new Set([...contextAgents.map((a) => a.id), ...onRequests])]
+    )
+    const built = buildRealtimeContext({
+      agents: contextAgents,
+      messages: history,
+      language: s.language,
+      personName: ctx.person.name || s.workspaceName,
+      personAbout: ctx.person.about,
+      activePlace,
+      inChannel,
+      requests: recentRequests,
+      activity,
+      describe: (m) => {
+        if (m.author.kind === 'agent') {
+          const id = m.author.id
+          return { from: db.agents().find((a) => a.id === id)?.name ?? 'Agent' }
+        }
+        const from = (m.author.kind === 'person' && db.person(m.author.id)?.name) || 'User'
+        if (conv?.kind === 'dm') return { from, to: visibleAgents.find((a) => a.id === conv.name)?.name ?? '' }
+        const named = mentioned(m.text, visibleAgents)
+        return { from, to: named.length ? named.map((a) => a.name).join(', ') : conv ? `#${conv.name}` : '' }
+      },
+      now,
+      recentTurns: resolvedCtx.recentTurns,
+      maxHistoryChars: resolvedCtx.maxHistoryChars,
+      agentDetail: resolvedCtx.agentDetail
+    })
+
+    const model = chosenModel(providerId, pSettings?.model) ?? REALTIME_PROVIDER_DEFAULTS[providerId].defaultModel
+    const session = await provider.mintSession({
+      apiKey,
+      model,
+      ...(pSettings?.voice?.trim() ? { voice: pSettings.voice.trim() } : {}),
+      idleTimeoutSec: resolveIdleTimeoutSec(cfg.idleTimeoutSec),
+      conversationId: convId,
+      systemPrompt: built.systemPrompt,
+      recentTurns: built.recentTurns,
+      tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema),
+      compressionTokens: resolvedCtx.compressionTokens,
+      ...(/^[a-z]{2}$/.test(s.language ?? '') ? { language: s.language } : {})
+    })
+    return { ...session, openRequests }
+  },
+
+  realtimeRecordTurn: ({ conversationId, role, text, sessionId, at }, ctx) => {
+    reach(ctx, conversationId)
+    const clean = text.trim()
+    if (!clean) return null
+    const id = randomUUID()
+    const cleanSession = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim().slice(0, 80) : undefined
+    // Persist directly to DB + emit without calling runner.send so voice turns never trigger
+    // the router or agents automatically. Assistant turns use author.kind = 'voice' (Eco/Echo)
+    // and share voiceSessionId with user turns so the UI folds them into a collapsible block
+    // while agents read them clearly labeled in core/context.ts.
+    const msg: Message = {
+      id,
+      conversationId,
+      author: role === 'user' ? { kind: 'person', id: ctx.person.id } : { kind: 'voice' },
+      text: clean.slice(0, 20_000),
+      at: typeof at === 'number' && Number.isFinite(at) ? at : Date.now(),
+      ...(role === 'user' ? { via: L('core.realtime.viaVoice') } : {}),
+      ...(cleanSession ? { voiceSessionId: cleanSession } : {})
+    }
+    db.saveMessage(msg)
+    emit({ type: 'message', message: msg })
+    return { id }
+  },
+
+  realtimeCallTool: async (p, ctx) => {
+    const r = await voiceTool(p, ctx)
+    console.info(`[voice] ${p.name}: ${r.ok ? 'ok' : 'error'}`)
+    return r
+  },
+
+  updateSettings: ({ patch: { jevKey: _computed, classifierKeys: _computedKeys, realtimeKeys: _computedRealtimeKeys, telegram: _phone, accounts: _own, endpoint: _endpoint, telemetryOn: _usageOn, telemetryLock: _usageLock, ...all } }, ctx) => {
     // Only the settings there are, each of its kind and size: what's kept goes to everyone, every snapshot.
     const bad = settingsPatchError(all)
     if (bad) throw new Error(bad)
@@ -5476,6 +5736,155 @@ function bg(p: Promise<unknown>, what: string): void {
 }
 // The last line of defense, for one that slipped through: logged, the core goes on.
 process.on('unhandledRejection', (e) => console.error('[core] unhandled rejection', e))
+
+// One tool of a live voice call, as the person on it. Each call is in the server's log by name and outcome,
+// never what was said: nothing else of a call's turns is kept, and a call that went wrong left no trace.
+async function voiceTool({ conversationId, name, args }: Params<'realtimeCallTool'>, ctx: Ctx): Promise<RealtimeToolResult> {
+    reach(ctx, conversationId)
+    const visibleAgents = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived && a.kind !== 'tuca')
+    const visibleConvs = db.conversations().filter((c) => !c.archived && !people.conversationError(ctx.person, c.id))
+    const norm = (v: string): string => v.trim().toLowerCase().replace(/^[@#]/, '')
+
+    const resolveTarget = (
+      raw: string
+    ): { conversationId: string; targetName: string; agentId?: string } | null => {
+      const q = norm(raw)
+      if (!q) return null
+      if (q === REALTIME_CONVERSATION_NAME || raw === conversationId) {
+        const current = db.conversation(conversationId)
+        return { conversationId, targetName: current?.label || current?.name || L('core.realtime.conversationTitle') }
+      }
+      const byId = visibleConvs.find((c) => c.id === raw.trim())
+      if (byId) {
+        const dmAgent = byId.kind === 'dm' ? visibleAgents.find((a) => a.id === byId.name) : undefined
+        return {
+          conversationId: byId.id,
+          targetName: dmAgent ? dmAgent.name : `#${byId.name}`,
+          ...(dmAgent ? { agentId: dmAgent.id } : {})
+        }
+      }
+      const byChan = visibleConvs.find((c) => c.kind === 'channel' && norm(c.name) === q)
+      if (byChan) return { conversationId: byChan.id, targetName: `#${byChan.name}` }
+      const byAgent = visibleAgents.find((a) => a.id === raw.trim() || norm(a.handle) === q || norm(a.name) === q)
+      if (byAgent) {
+        const dmId = dmFor(ctx, byAgent.id)
+        return { conversationId: dmId, targetName: byAgent.name, agentId: byAgent.id }
+      }
+      return null
+    }
+
+    try {
+      // Reading and answering go through the MCP's own tools, as the person, in their short form for a call:
+      // two versions of the same rules had left the call's behind (no questions, no cards, threads cut).
+      if ((VOICE_MCP_TOOLS as readonly string[]).includes(name)) {
+        const r = await mcpDoor.callTool(name, args, voiceCaller(ctx))
+        const said = r.content.map((c) => c.text).join('\n')
+        return r.isError ? { ok: false, error: said } : { ok: true, output: { result: said } }
+      }
+      if (name === 'agent_activity') {
+        // Asked when the person wants to know, never sent each turn: it would fill the call's context.
+        const ref = typeof args['agent'] === 'string' ? args['agent'].trim() : ''
+        const one = ref ? visibleAgents.find((a) => a.id === ref || norm(a.handle) === norm(ref) || norm(a.name) === norm(ref)) : undefined
+        if (ref && !one) return { ok: false, error: `No agent ${ref} that this person can see.` }
+        const now = Date.now()
+        const ago = (t: number): string => `${Math.max(0, Math.round((now - t) / 60_000))} min ago`
+        const seen = agentActivity(
+          {
+            agents: visibleAgents,
+            messages: db.messages(),
+            conversation: (id) => db.conversation(id, ctx.person.id),
+            message: (id) => db.message(id),
+            canSee: (id) => !people.conversationError(ctx.person, id)
+          },
+          one ? [one.id] : undefined
+        ).map((a) => ({
+          agent: `${a.name} (@${a.handle})`,
+          activity: a.items.map((i) => ({
+            state: i.state,
+            ...(i.request ? { request: i.request } : {}),
+            where: i.inThread ? `${i.place} (thread)` : i.place,
+            started: ago(i.startedAt),
+            ...(i.step ? { step: i.step } : {}),
+            ...(i.result ? { result: i.result } : {}),
+            ...(i.endedAt ? { ended: ago(i.endedAt) } : {})
+          }))
+        }))
+        if (one) return { ok: true, output: seen[0]!.activity.length ? seen[0] : { ...seen[0], note: 'Nothing seen for this agent: say you do not know.' } }
+        const busy = seen.filter((a) => a.activity.some((i) => i.state !== 'idle' && i.state !== 'failed'))
+        return { ok: true, output: { busy, not_working: seen.filter((a) => !busy.includes(a)).map((a) => a.agent) } }
+      }
+
+      if (name === 'send_message') {
+        const to = typeof args['to'] === 'string' ? args['to'] : ''
+        let text = typeof args['text'] === 'string' ? args['text'].trim() : ''
+        if (!text) return { ok: false, error: 'Message text is required.' }
+        const target = resolveTarget(to)
+        if (!target) return { ok: false, error: `Agent or channel not found: ${to}` }
+        const targetConv = db.conversation(target.conversationId)
+        if (db.conversationOwner(target.conversationId)?.archived) {
+          return { ok: false, error: 'Target conversation is archived.' }
+        }
+        // In a channel no one answers a message that names no agent (with more than one person, the
+        // router stays out), so a request sent there without one went unanswered and Eco waited forever.
+        // The tool makes the call explicit: who answers is named here, or nothing is sent.
+        let called: Agent[] = target.agentId ? visibleAgents.filter((a) => a.id === target.agentId) : []
+        if (!target.agentId && targetConv?.kind === 'channel') {
+          const members = visibleAgents.filter((a) => targetConv.members.includes(a.id))
+          const roster = members.map((a) => `${a.name} (@${a.handle})`).join(', ')
+          if (!members.length) return { ok: false, error: `No message sent: ${target.targetName} has no agents to answer it.` }
+          const asked = Array.isArray(args['agents']) ? args['agents'].filter((v): v is string => typeof v === 'string' && !!v.trim()) : []
+          const unknown = asked.filter((raw) => !members.some((a) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
+          if (unknown.length) {
+            return { ok: false, error: `No message sent: ${unknown.join(', ')} is not in ${target.targetName}. Its agents: ${roster}.` }
+          }
+          called = members.filter((a) => asked.some((raw) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
+          for (const a of mentioned(text, members)) if (!called.includes(a)) called.push(a)
+          if (!called.length) {
+            return {
+              ok: false,
+              error: `No message sent: in ${target.targetName} an agent answers only when named, and none was. Its agents: ${roster}. Use the one the person named; otherwise pick by subject or ask the person, then call send_message again with agents.`
+            }
+          }
+          const missing = called.filter((a) => !mentioned(text, [a]).length)
+          if (missing.length) text = `${missing.map((a) => `@${a.handle}`).join(' ')} ${text}`
+        }
+        const messageId = randomUUID()
+        bg(
+          runner.send(target.conversationId, text, [], undefined, ctx.person.id, {
+            id: messageId,
+            via: L('core.realtime.viaVoice')
+          }),
+          'realtimeSendMessage'
+        )
+        const dispatched = called.length
+          ? called.map((a) => ({ messageId, conversationId: target.conversationId, targetName: target.targetName, agentId: a.id, agentName: a.name }))
+          : [{ messageId, conversationId: target.conversationId, targetName: target.targetName }]
+        return {
+          ok: true,
+          output: {
+            status: 'dispatched',
+            messageId,
+            conversationId: target.conversationId,
+            target: target.targetName,
+            ...(called.length ? { called: called.map((a) => a.name) } : {})
+          },
+          dispatched
+        }
+      }
+
+      return { ok: false, error: `Unknown tool: ${name}` }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+}
+
+// The MCP door as seen from a voice call: the person on it, at the level of talking (no setting up the team), with
+// "pela voz" on what it records, and the short answers of a call.
+const voiceCaller = (ctx: Ctx): McpCaller => ({
+  person: { id: ctx.person.id, name: ctx.person.name, role: ctx.person.role },
+  key: { id: `voice:${ctx.person.id}`, name: L('core.realtime.viaVoice'), level: 'talk', createdAt: 0 },
+  surface: 'voice'
+})
 
 // ---------- MCP for the person's harnesses (src/core/mcp.ts) ----------
 

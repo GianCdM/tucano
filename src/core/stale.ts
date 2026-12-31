@@ -199,7 +199,7 @@ export class Stale {
       let heard = from - HOUR // a contact's words come before the reply they woke
       // The last few already read, for the new ones to make sense: nothing is noted from them again.
       for (const m of all.filter((x) => x.at <= stretch.until && x.author.kind !== 'system' && x.text.trim() && !inConfidence(x.text)).slice(-3))
-        lines.push({ n: ++n, message: m, who: m.author.kind === 'agent' ? `${agents.get(m.author.id) ?? ''} · ${L('core.stale.agent')}` : m.author.kind === 'person' ? (names.get(m.author.id) ?? '') : L('core.stale.routine'), text: snip(m.text, 400), at: m.at, notes: false, tells: false })
+        lines.push({ n: ++n, message: m, who: m.author.kind === 'agent' ? `${agents.get(m.author.id) ?? ''} · ${L('core.stale.agent')}` : m.author.kind === 'person' ? (names.get(m.author.id) ?? '') : m.author.kind === 'voice' ? L('core.realtime.voiceAuthorLabel') : L('core.stale.routine'), text: snip(m.text, 400), at: m.at, notes: false, tells: false })
       for (const m of fresh) {
         const add = (l: Pick<Line, 'who' | 'text' | 'at' | 'notes' | 'tells'>): void => {
           const text = snip(l.text, LINE_CHARS)
@@ -220,7 +220,9 @@ export class Stale {
             ? (names.get(m.author.id) ?? L('core.context.user'))
             : m.author.kind === 'agent'
               ? `${agents.get(m.author.id) ?? ''} · ${L('core.stale.agent')}${m.run?.outside ? ` · ${L('core.stale.readOutside')}` : ''}`
-              : `${L('core.stale.routine')}${event}`
+              : m.author.kind === 'voice'
+                ? L('core.realtime.voiceAuthorLabel')
+                : `${L('core.stale.routine')}${event}`
         // A person's word, an agent's on what it did itself, or what a routine they set up came with. An agent that
         // read something from outside may only be repeating it.
         const tells = !own && (m.author.kind === 'person' ? !m.via : m.author.kind === 'agent' ? !m.run?.outside || !!m.run.routineAsk : !!event)

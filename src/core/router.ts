@@ -50,7 +50,9 @@ const speaker =
       ? (people?.find((p) => m.author.kind === 'person' && p.id === m.author.id)?.name ?? me)
       : m.author.kind === 'routine'
         ? L('core.router.meSRoutine', { me })
-        : (agents.find((a) => m.author.kind === 'agent' && a.id === m.author.id)?.name ?? L('core.router.agent'))
+        : m.author.kind === 'voice'
+          ? L('core.realtime.voiceName')
+          : (agents.find((a) => m.author.kind === 'agent' && a.id === m.author.id)?.name ?? L('core.router.agent'))
 
 // `thread`: the message that started the thread the last message is in; `messages` are then
 // that thread, and `threads` the conversation's other threads, a line each (who took what).

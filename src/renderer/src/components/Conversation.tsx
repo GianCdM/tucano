@@ -143,6 +143,8 @@ import { COFRE } from '../../../shared/vault'
 import { PanelResize } from './SidebarResize'
 import { canRecord, NoSound, record, type Recording } from '../voice'
 import { useVoice, VoicePopover } from './VoiceSetup'
+import { VoiceCallBar, VoiceCallDock, VoiceConversationButton, VoiceMessageRow, VoiceSessionBlock } from './VoiceConversation'
+import { useCall } from '../voice-call'
 import { ArtifactCard, BrowserCard, ServiceCard, SidePanel, WidenButton } from './Panel'
 import { onComposerImages } from '../composer-attach'
 import { describeRoutine, when } from './Routines'
@@ -854,6 +856,7 @@ function ConversationRows({ rootId, threadId, messages: all, replies, older, con
       {visible.map((item, i) => {
         if (item.kind === 'no-news') return <NoNewsLine key={item.key} line={item} focus={holder === item ? focus : undefined} replies={replies} />
         if (item.kind === 'backstage') return <BackstageLine key={item.key} line={item} focus={holder === item ? focus : undefined} row={backstageRow} />
+        if (item.kind === 'voice-session') return <VoiceSessionBlock key={item.key} messages={item.messages} focus={holder === item ? focus : undefined} />
         const m = item.message
         if (obvious.has(m.id) || chain.hidden.has(m.id)) return null
         const shelved = replies && (m.threadArchivedAt ? m : item.ask?.threadArchivedAt ? item.ask : undefined)
@@ -1070,6 +1073,8 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
   }
 
   if (message.author.kind === 'routine') return <RoutineMessage message={message} replies={replies} />
+
+  if (message.author.kind === 'voice') return <VoiceMessageRow message={message} />
 
   if (leve) {
     // What came back from handed work: the Tuca brings it in his own words; the card above says who did what.
@@ -4557,6 +4562,8 @@ function useInSight(field: RefObject<HTMLElement | null>, selector: string | und
 export function Composer({ conversationId, threadId, members, placeholder, tools, notice, onJump, plain = false }: { conversationId: string; threadId?: string; members: Agent[]; placeholder: string; tools?: ReactNode; notice?: ReactNode; onJump?: (messageId: string, threadId?: string) => void; plain?: boolean }): ReactNode {
   const key = threadId ?? conversationId // the draft's
   const draft = draftFor(key)
+  // A voice call that belongs here: the field becomes its controls (a thread keeps its own field).
+  const onCall = useCall((c) => !threadId && c?.conversationId === conversationId)
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null)
   const [active, setActive] = useState(0)
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -4848,6 +4855,10 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
       {notice}
       {/* Only where it can take you to the card: the intro's short chats have it in plain sight. */}
       {strip && onJump && !calling && !cardInView && !askInSight && <AskStrip asked={strip.q} who={strip.who} inThread={!asked && !isDm} more={strip.n - 1} onOpen={() => onJump(strip.q.id, strip.q.threadId)} />}
+      {!threadId && <VoiceCallDock conversationId={conversationId} />}
+      {onCall ? (
+        <VoiceCallBar conversationId={conversationId} />
+      ) : (
       <div className={`composer ${plain ? 'composer--plain' : ''}`}>
         <AttachedList items={images} onRemove={(i) => setImages(images.filter((_, j) => j !== i))} />
         <div className="composer__field">
@@ -4903,11 +4914,13 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
               <Icon name="stop" size={12} /> {L('ui.conversation.stop')}
             </button>
           ) : null}
+          <VoiceConversationButton conversationId={conversationId} />
           <button className="btn btn--primary btn--sm btn--icon composer__send" disabled={uploading || (!text.trim() && images.length === 0)} onClick={() => submit()} title={L('ui.conversation.sendEnter')}>
             <Icon name={plain ? 'up' : 'send'} size={plain ? 16 : 14} />
           </button>
         </div>
       </div>
+      )}
     </div>
   )
 }

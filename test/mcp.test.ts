@@ -25,6 +25,7 @@ const agent = (id: string, name: string, extra: Partial<Agent> = {}): Agent => (
 })
 
 // A Tucano in memory, answering the handlers the door calls as the screens' would.
+const PAGE = 100 // as core/index.ts: messages outside threads per page
 function fakeTucano(level: HarnessLevel = 'configure') {
   const calls: { method: string; params: unknown; via: string }[] = []
   const snap = {
@@ -59,7 +60,18 @@ function fakeTucano(level: HarnessLevel = 'configure') {
       }
       if (method === 'openDm') return 'd1' as never
       if (method === 'saveRoutine') return { id: 'r1', createdAt: 0, ...(params as { routine: object }).routine } as never
-      if (method === 'olderMessages') return { messages: messages.filter((m) => m.conversationId === (params as { conversationId: string }).conversationId), since: 0 } as never
+      if (method === 'olderMessages') {
+        // As db.messagesBefore: a page of the latest messages outside threads before `before`, with their replies.
+        const p = params as { conversationId: string; before: number }
+        const before = p.before > now ? Infinity : p.before // the latest page: some messages here are dated a moment past the fake clock
+        const roots = messages.filter((m) => m.conversationId === p.conversationId && !m.threadId && m.at < before).sort((a, b) => b.at - a.at).slice(0, PAGE)
+        const ids = new Set(roots.map((m) => m.id))
+        return { messages: messages.filter((m) => m.conversationId === p.conversationId && (ids.has(m.id) || (m.threadId && ids.has(m.threadId)))).sort((a, b) => a.at - b.at), since: 0 } as never
+      }
+      if (method === 'threadMessages') {
+        const root = messages.find((m) => m.id === (params as { rootId: string }).rootId)
+        return (root ? [root, ...messages.filter((m) => m.threadId === root.id).sort((a, b) => a.at - b.at)] : []) as never
+      }
       if (method === 'exportTeam') throw new Error('Só um admin faz isso.')
       return undefined as never
     },
@@ -171,6 +183,65 @@ describe('the MCP door', () => {
 
     const read = t.body((await t.tool('read_conversation', { conversation: '#vendas' })).text) as { messages: { id: string; status?: string; question?: string; questions?: typeof decisions }[] }
     expect(read.messages).toContainEqual(expect.objectContaining({ id: 'q1', status: 'waiting_input', question: 'Qual ambiente?', questions: decisions }))
+  })
+
+  it('reads a reply in a thread whose first message is further back than a page', async () => {
+    const t = fakeTucano('read')
+    const say = (id: string, at: number, threadId?: string): void =>
+      void t.messages.push({ id, conversationId: 'c1', author: threadId ? { kind: 'agent', id: 'a1' } : { kind: 'person', id: 'p1' }, text: `msg ${id}`, at, ...(threadId ? { threadId } : {}) })
+    say('old', 1_000)
+    for (let i = 0; i < 120; i++) say(`m${i}`, 2_000 + i)
+    say('late', 9_000, 'old') // an answer just now, in the thread of a message 120 messages back
+    const read = t.body((await t.tool('read_conversation', { conversation: '#vendas', limit: 10 })).text) as { messages: { id: string; thread?: string }[] }
+    expect(read.messages).toContainEqual(expect.objectContaining({ id: 'late', thread: 'old' }))
+    expect(read.messages.map((m) => m.id)).toContain('old') // with what it answers
+  })
+
+  it("doesn't cut a reply from what it answers, nor let one long thread hide the rest", async () => {
+    const t = fakeTucano('read')
+    const say = (id: string, at: number, threadId?: string): void =>
+      void t.messages.push({ id, conversationId: 'c1', author: threadId ? { kind: 'agent', id: 'a1' } : { kind: 'person', id: 'p1' }, text: `msg ${id}`, at, ...(threadId ? { threadId } : {}) })
+    say('a', 1_000)
+    say('b', 2_000)
+    say('ask', 3_000)
+    for (let i = 0; i < 12; i++) say(`r${i}`, 4_000 + i, 'ask')
+    const read = t.body((await t.tool('read_conversation', { conversation: '#vendas', limit: 10 })).text) as { messages: { id: string; thread?: string; thread_replies?: number }[] }
+    const ids = read.messages.map((m) => m.id)
+    expect(ids).toContain('ask') // the replies come with the message they answer
+    expect(ids).toContain('r11') // the latest reply
+    expect(ids).toEqual(expect.arrayContaining(['a', 'b'])) // and the thread doesn't push the rest out
+    expect(read.messages.find((m) => m.id === 'ask')?.thread_replies).toBe(12) // what is not shown is said, to read with "thread"
+    const whole = t.body((await t.tool('read_conversation', { conversation: '#vendas', thread: 'ask' })).text) as { messages: { id: string }[] }
+    expect(whole.messages.map((m) => m.id)).toEqual(['ask', ...Array.from({ length: 12 }, (_, i) => `r${i}`)])
+  })
+
+  it('reads short for a voice call: who is who and what waits, whole questions, no call lines', async () => {
+    const t = fakeTucano('talk')
+    const decisions: Decision[] = [{ question: 'Qual tempo?', kind: 'single', options: [{ label: '5 min' }, { label: '8 min' }] }]
+    const approval: Approval = { id: 'ap1', hash: 'h', agentId: 'a1', conversationId: 'c1', messageId: 'm1', connectorId: 'computador', connectorName: 'Computador', tool: 'bash', args: { command: 'git push' }, why: 'Publicar', highRisk: true, state: 'pending', createdAt: 1_000_000, expiresAt: 2_000_000, requestedBy: 'p1' }
+    t.snap.inbox = { approvals: [approval], questions: [{ id: 'q1', agentId: 'a1', text: 'Qual tempo?', askedTo: 'p1', requestedBy: 'p1', state: 'open', deadlineAt: 2_000_000, createdAt: 1_000_000, conversationId: 'c1', decisions }] }
+    t.messages.push(
+      { id: 'v1', conversationId: 'c1', author: { kind: 'voice' }, text: 'Fala da chamada', at: 900_000, voiceSessionId: 's1' },
+      { id: 'long', conversationId: 'c1', author: { kind: 'agent', id: 'a1' }, text: 'y'.repeat(900), at: 900_001 },
+      { id: 'q1', conversationId: 'c1', author: { kind: 'agent', id: 'a1' }, text: `${'z'.repeat(900)}`, at: 900_002, run: { status: 'waiting_input', steps: [], questions: decisions } }
+    )
+    const voice = { ...(t.deps.authenticate('tk_good') as McpCaller), surface: 'voice' as const }
+    const out = (r: { content: { text: string }[] }): unknown => t.body(r.content[0]!.text)
+
+    const state = out(await t.door.callTool('get_state', {}, voice)) as Record<string, unknown> & { agents: Record<string, unknown>[]; pending_approvals: Record<string, unknown>[]; pending_questions: Record<string, unknown>[] }
+    expect(Object.keys(state).sort()).toEqual(['agents', 'channels', 'pending_approvals', 'pending_questions'])
+    expect(state.agents).toEqual([{ id: 'a1', name: 'Lia', handle: '@lia', role: '' }])
+    // The approval as the harnesses see it (what it would run, why, who asked, where); deciding stays in the app.
+    expect(state.pending_approvals).toEqual([expect.objectContaining({ id: 'ap1', tool: 'Computador · bash', args: { command: 'git push' }, why: 'Publicar', requested_by: 'Edu', conversation: '#vendas' })])
+    expect(state.pending_questions).toEqual([expect.objectContaining({ id: 'q1', questions: decisions })])
+
+    const read = out(await t.door.callTool('read_conversation', { conversation: '#vendas' }, voice)) as { messages: { id: string; text: string; questions?: Decision[] }[] }
+    expect(read.messages.map((m) => m.id)).toEqual(['long', 'q1'])
+    expect(read.messages[0]!.text).toHaveLength(600)
+    expect(read.messages[1]!.questions).toEqual(decisions) // cut text, whole question
+
+    // Answering by voice is the same answer_question, and still talks only at its level.
+    expect((await t.door.callTool('create_agent', { name: 'X' }, voice)).isError).toBe(true)
   })
 
   it('recovers a legacy question and its partial answer in state', async () => {

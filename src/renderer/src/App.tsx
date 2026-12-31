@@ -34,6 +34,7 @@ import { CoreDown, Toasts } from './components/Toast'
 import { BOOT_SLOW_MS, bootScreen } from '../../shared/boot-screen'
 import { ScreenGuard } from './components/ScreenGuard'
 import { Icon } from './components/ui'
+import { VoiceCallHost } from './components/VoiceConversation'
 import { NameModal } from './components/People'
 import { InviteDialogs, JoinedNotice } from './components/InviteFlow'
 import { useSkin } from './skin'
@@ -200,6 +201,7 @@ export function App(): ReactNode {
       {layout.peek && <button className="desk-shade" aria-label={L('ui.desktop.collapse')} onClick={layout.hide} />}
       <Sidebar />
       <SidebarResize />
+      <VoiceCallHost />
       <main className="main">
         {atHome && <EmailBanner />}
         <ScreenGuard screen={view}>

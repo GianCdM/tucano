@@ -84,7 +84,9 @@ export function consolidationPrompt(opts: { summary?: string; messages: Message[
       ? (people?.find((p) => m.author.kind === 'person' && p.id === m.author.id)?.name ?? me)
       : m.author.kind === 'routine'
         ? L('core.memory.routineScheduledByMe', { me })
-        : `${agents.find((a) => m.author.kind === 'agent' && a.id === m.author.id)?.name ?? L('core.memory.agent')} · ${L('core.memory.agent')}`
+        : m.author.kind === 'voice'
+          ? L('core.realtime.voiceAuthorLabel')
+          : `${agents.find((a) => m.author.kind === 'agent' && a.id === m.author.id)?.name ?? L('core.memory.agent')} · ${L('core.memory.agent')}`
   const none = L('core.memory.none')
   return [
     L('core.memory.currentSummary'),

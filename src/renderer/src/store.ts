@@ -10,6 +10,7 @@ import { L, setLang } from '../../shared/lang'
 import type { Answer } from '../../shared/questions'
 import type { HermesPreview } from '../../shared/hermes-import'
 import type { CoreEvent, Method, MiniAppCallResult, MiniAppDataChange, MiniAppDataOp, ModelRefreshResult, Params, Snapshot } from '../../shared/rpc'
+import type { RealtimeConfigView, RealtimeOptions, RealtimeProviderId, RealtimeSessionGrant, RealtimeToolResult, VoiceProviderSettings } from '../../shared/realtime'
 import type { AppProvider } from '../../shared/connector-catalog'
 import {
   artifactUrl,
@@ -1329,6 +1330,31 @@ export const voiceCancelDownload = (): Promise<void> => call('voiceCancelDownloa
 export const voiceRemoveModel = (model: VoiceModelId): Promise<void> => call('voiceRemoveModel', { model })
 export const transcribe = async (id: string, audio: string): Promise<string> => (await call('transcribe', { id, audio })).text
 export const cancelTranscribe = (id: string): Promise<void> => call('cancelTranscribe', { id })
+export const realtimeStatus = (): Promise<RealtimeConfigView> => call('realtimeStatus')
+export const realtimeConfigure = (p: { enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView> =>
+  call('realtimeConfigure', p)
+export const realtimeOptions = (provider: RealtimeProviderId): Promise<RealtimeOptions> => call('realtimeOptions', { provider })
+export const realtimeStart = (conversationId?: string): Promise<RealtimeSessionGrant> =>
+  call('realtimeStart', conversationId ? { conversationId } : {})
+export const realtimeRecordTurn = (
+  conversationId: string,
+  role: 'user' | 'assistant',
+  text: string,
+  sessionId?: string,
+  at?: number
+): Promise<{ id: string } | null> =>
+  call('realtimeRecordTurn', {
+    conversationId,
+    role,
+    text,
+    ...(sessionId ? { sessionId } : {}),
+    ...(at !== undefined ? { at } : {})
+  })
+export const realtimeCallTool = (
+  conversationId: string,
+  name: string,
+  args: Record<string, unknown>
+): Promise<RealtimeToolResult> => call('realtimeCallTool', { conversationId, name, args })
 // On a server, the sign-in runs in its own terminal and shows here (LoginTerminal.tsx): screen comes
 // back, and the window opens. Elsewhere, a terminal of the computer's opens, as before.
 export const loginEngine = async (engine: keyof Settings['engines']): Promise<{ opened: boolean; command: string }> => {

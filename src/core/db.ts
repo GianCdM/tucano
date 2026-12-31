@@ -1028,6 +1028,8 @@ const COLUMNS: [string, string, string][] = [
   ['agents', 'deleted_at', 'INTEGER'],
   // A prompt of mine waiting its turn: 'queue' while it waits (src/core/runs.ts, resumeQueued).
   ['messages', 'send_mode', 'TEXT'],
+  // Messages spoken during a live voice call (grouped in a collapsible block in the UI).
+  ['messages', 'voice_session_id', 'TEXT'],
   // An agent's reserves after the first (Agent.moreReserves), as JSON: [{"modelId", "accountId"?}].
   ['agents', 'more_reserves', 'TEXT'],
   // An agent whose replies go one at a time (Agent.oneAtATime): 1; unset, as many as the app runs.
@@ -2194,7 +2196,13 @@ export class Db {
     const kind = str(r['author_kind'])
     // A row from before people ('me') is the owner's.
     const author: Author =
-      kind === 'agent' || kind === 'routine' ? { kind, id: str(r['author_id']) } : kind === 'system' ? { kind: 'system' } : { kind: 'person', id: kind === 'person' && r['author_id'] ? str(r['author_id']) : this.ownerId() }
+      kind === 'agent' || kind === 'routine'
+        ? { kind, id: str(r['author_id']) }
+        : kind === 'system'
+          ? { kind: 'system' }
+          : kind === 'voice'
+            ? { kind: 'voice' }
+            : { kind: 'person', id: kind === 'person' && r['author_id'] ? str(r['author_id']) : this.ownerId() }
     return {
       id: str(r['id']),
       conversationId: str(r['conversation_id']),
@@ -2211,6 +2219,7 @@ export class Db {
       ...(r['stop_job'] ? { stop: { job: str(r['stop_job']) } } : {}),
       ...(r['edited_at'] ? { editedAt: Number(r['edited_at']) } : {}),
       ...(r['thread_archived_at'] ? { threadArchivedAt: Number(r['thread_archived_at']) } : {}),
+      ...(r['voice_session_id'] ? { voiceSessionId: str(r['voice_session_id']) } : {}),
       ...(Number(r['versions'] ?? 1) > 1 ? { version: { n: Number(r['version']), of: Number(r['versions']) } } : {})
     }
   }
@@ -2636,7 +2645,7 @@ export class Db {
     if (this.messageDeleted(m)) return
     this.db
       .prepare(
-        `INSERT INTO messages (id, conversation_id, author_kind, author_id, text, at, run, routine, thread_id, via, stop_job, send_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO messages (id, conversation_id, author_kind, author_id, text, at, run, routine, thread_id, via, stop_job, send_mode, voice_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET text = excluded.text, run = excluded.run, stop_job = excluded.stop_job, send_mode = excluded.send_mode`
       )
       .run(
@@ -2651,7 +2660,8 @@ export class Db {
         m.threadId ?? null,
         m.via ?? null,
         m.stop?.job ?? null,
-        m.sendMode ?? null
+        m.sendMode ?? null,
+        m.voiceSessionId ?? null
       )
   }
 

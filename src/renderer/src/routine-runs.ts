@@ -17,14 +17,41 @@ export type Shown =
   | { kind: 'no-news'; key: string; routineId: string; name: string; runs: RoutineRunPair[] }
   // Work the agents did between themselves in a thread (backstage.ts), as one line; `shown`: its replies that stay out of it.
   | { kind: 'backstage'; key: string; stretch: Stretch; shown: string[] }
+  // Consecutive turns from one live voice session, folded into a single collapsible block.
+  | { kind: 'voice-session'; key: string; sessionId: string; messages: Message[] }
 
 const failedRun = (m: Message): boolean => m.run?.status === 'failed' || m.run?.status === 'interrupted'
+
+function foldVoiceSessions(rows: Shown[]): Shown[] {
+  const out: Shown[] = []
+  let group: Message[] = []
+  let sessionId = ''
+  const flush = (): void => {
+    if (!group.length) return
+    out.push({ kind: 'voice-session', key: `voice:${sessionId}:${group[0]!.id}`, sessionId, messages: group })
+    group = []
+    sessionId = ''
+  }
+  for (const row of rows) {
+    if (row.kind === 'message' && !row.ask && row.message.voiceSessionId) {
+      const sid = row.message.voiceSessionId
+      if (group.length && sid !== sessionId) flush()
+      sessionId = sid
+      group.push(row.message)
+      continue
+    }
+    flush()
+    out.push(row)
+  }
+  flush()
+  return out
+}
 
 // `threaded`: whether a message has a thread. One that does carries talk of its own: it stays whole.
 export function shownMessages(messages: Message[], routines: Pick<Routine, 'id' | 'agentId'>[], threaded: (id: string) => boolean = () => false): Shown[] {
   const asks = new Map<string, Message>()
   for (const m of messages) if (m.author.kind === 'routine' && !m.threadId) asks.set(m.id, m)
-  if (asks.size === 0) return messages.map((message) => ({ kind: 'message', message }))
+  if (asks.size === 0) return foldVoiceSessions(messages.map((message) => ({ kind: 'message', message })))
 
   // Each reply with the routine's message it answers: kept on its run since that was recorded.
   const askOf = new Map<string, Message>() // reply id → ask
@@ -85,7 +112,7 @@ export function shownMessages(messages: Message[], routines: Pick<Routine, 'id' 
   }
   // Only failures: they show whole (flush keeps none of them).
   flush()
-  return out
+  return foldVoiceSessions(out)
 }
 
 // The messages a shown item stands for: where to scroll when the app opens on one of them.
@@ -96,7 +123,9 @@ export const idsOf = (s: Shown): string[] =>
       : [s.message.id]
     : s.kind === 'no-news'
       ? s.runs.flatMap((p) => [p.reply.id, p.ask.id])
-      : s.stretch.steps.flatMap((x) => [x.request, ...x.replies, ...x.notes]).map((m) => m.id).filter((id) => !s.shown.includes(id))
+      : s.kind === 'voice-session'
+        ? s.messages.map((m) => m.id)
+        : s.stretch.steps.flatMap((x) => [x.request, ...x.replies, ...x.notes]).map((m) => m.id).filter((id) => !s.shown.includes(id))
 
 // "09:00–11:00", or with the day when it isn't today ("12 de nov. · 09:00–17:00"); one run, its time.
 export function spanOf(ats: number[], now = Date.now()): string {
