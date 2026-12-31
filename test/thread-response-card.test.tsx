@@ -96,6 +96,66 @@ const render = async (node: ReactNode): Promise<void> => {
   await act(async () => root!.render(node))
 }
 
+describe('a delegated request with its own thread', () => {
+  it.each(['dm-fl', 'c1'])('shows the request once and keeps its answer in the thread in %s', async (id) => {
+    const ref = { id: 'd', to: 'fl', conversationId: id, rootId: 'req' }
+    const request: Message = {
+      id: 'req', conversationId: id, author: { kind: 'agent', id: 'tl' },
+      text: '@flash, um pedido:\n\nConfira o relatório.\n\n' + 'Detalhes do pedido. '.repeat(30),
+      at: 2, run: { status: 'done', steps: [], delegation: ref }
+    }
+    const reply: Message = {
+      id: 'reply', conversationId: id, threadId: request.id, author: { kind: 'agent', id: 'fl' },
+      text: 'Relatório conferido.', at: 3, run: { status: 'done', steps: [], handed: ref.id }
+    }
+    fake = { ...fake, messages: { [id]: [request, reply] } }
+
+    await render(<ConversationView id={id} />)
+    const row = document.querySelector('.messages [data-id="req"]')!
+    expect(document.querySelectorAll('.messages [data-id="req"]')).toHaveLength(1)
+    expect(row.textContent).toContain('Tech Lead pediu a Flash')
+    expect(row.querySelector('.request-row__head')?.getAttribute('aria-expanded')).toBe('false')
+    expect(row.querySelector('.request-row__text')).toBeNull()
+    expect(row.querySelector('.thread-link__count')?.textContent).toBe('1 resposta')
+    expect(row.querySelector('.thread-link__dot')).toBeNull()
+    expect(row.querySelector('.request-row__when')).toBeNull()
+    expect(document.body.textContent).not.toContain(reply.text)
+    await act(async () => (row.querySelector('.request-row__head') as unknown as HTMLButtonElement).click())
+    expect(row.querySelector('.request-row__sum')).toBeNull()
+    expect(row.querySelector('.request-row__text')?.textContent).toContain('Detalhes do pedido.')
+    await act(async () => (row.querySelector('.thread-link') as unknown as HTMLButtonElement).click())
+    expect(openThread).toHaveBeenCalledWith(request.id)
+
+    fake = { ...fake, panel: { kind: 'thread', id: request.id } }
+    await render(<ConversationView id={id} />)
+    expect(document.querySelectorAll('[data-id="reply"]')).toHaveLength(1)
+    expect(document.querySelector('.side-panel--thread [data-id="reply"]')?.textContent).toContain(reply.text)
+  })
+
+  it('surfaces pending approval on the thread link and uses a neutral label when the asking agent is hidden', async () => {
+    const ref = { id: 'd-open', to: 'fl', conversationId: 'dm-fl', rootId: 'req-open' }
+    const request: Message = {
+      id: 'req-open', conversationId: 'dm-fl', author: { kind: 'agent', id: 'hidden-asker' },
+      text: '@flash, um pedido:\n\nPague a fatura.', at: 2, run: { status: 'done', steps: [], delegation: ref }
+    }
+    const waiting: Message = {
+      id: 'wait', conversationId: 'dm-fl', threadId: request.id, author: { kind: 'agent', id: 'fl' },
+      text: '', at: 3, run: { status: 'waiting_approval', steps: [], handed: ref.id, approvalId: 'ap-1' }
+    }
+    fake = {
+      ...fake,
+      messages: { 'dm-fl': [request, waiting] },
+      delegations: [{ id: 'd-open', from: 'hidden-asker', to: 'fl', conversationId: 'dm-fl', rootId: 'req-open', originConversationId: 'c1', originMessageId: 'orig', requestedBy: 'edu', text: 'Pague a fatura.', state: 'open', createdAt: 2 }]
+    }
+
+    await render(<ConversationView id="dm-fl" />)
+    const row = document.querySelector('.messages [data-id="req-open"]')!
+    expect(row.textContent).toContain('Agente pediu a Flash')
+    expect(row.querySelector('.thread-link.is-asking')?.textContent).toContain('Flash pede aprovação')
+    expect(document.querySelector('.team-work')).toBeNull()
+  })
+})
+
 describe('ping-pong thread response card under a user message', () => {
   it('renders a left-aligned response card with reply preview and compact delegation tags, with no duplicate Ver a resposta', async () => {
     const ask1: Message = { id: 'u1', conversationId: 'c1', author: { kind: 'person', id: 'edu' }, text: 'Vamos fazer nós mesmos', at: 1 }

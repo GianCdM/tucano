@@ -16406,13 +16406,41 @@ button.agent-card__now:hover {
   content: '·';
   margin-right: 6px;
 }
-/* Requests other agents made to a DM's agent: a strip at the top of the DM, outside the scroll, and the same
-   folded row for an older one in the timeline. */
-/* In the conversation it keeps the messages' column: their width and their side padding. */
+/* A delegated brief fits the conversation column and its thread stays one click away. */
 .messages > .request-row {
   width: calc(100% - 56px);
   max-width: 804px;
   margin: 6px auto;
+}
+.request-row--with-thread .request-row__head {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.request-row--with-thread > .delegation-actions {
+  padding: 0 12px 6px 48px;
+}
+.request-row--with-thread .request-row__who {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.request-row--with-thread .request-row__who b {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.request-row--with-thread .request-row__sum {
+  color: var(--text-2);
+}
+.request-row--with-thread .request-row__body {
+  padding-left: 48px;
+}
+.request-row__thread {
+  padding: 0 10px 8px 48px;
+}
+.request-row__thread .thread-link {
+  max-width: 100%;
+  margin-top: 0;
+  white-space: normal;
+  text-align: left;
 }
 .request-row__who .msg__time {
   flex: none;
@@ -16542,7 +16570,10 @@ button.agent-card__now:hover {
   .request-row__when {
     display: none;
   }
-  .request-row__body {
+  .request-row__body,
+  .request-row--with-thread .request-row__body,
+  .request-row--with-thread > .delegation-actions,
+  .request-row__thread {
     padding-left: 14px;
   }
 }
