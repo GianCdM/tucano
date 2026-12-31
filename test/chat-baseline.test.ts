@@ -210,25 +210,18 @@ describe('what the first page of #general holds', () => {
     expect(fillers).toEqual(ALL_FILLERS)
   })
 
-  // Known gap 2 (docs/chat-baseline.md). Wanted: every message once, ties included. Today olderMessages ends a
-  // page on its 100th message and the next page starts strictly before that millisecond, so a message tied
-  // with the last one of a page is skipped. The opening keeps such a tie (above); scrolling from a later
-  // point does not.
-  it('skips a message tied with the last one of an older page (known gap)', async () => {
+  it('keeps a message tied with the last one of an older page and pages on without repeats', async () => {
     const first = await install.clients.owner.call<{ messages: Message[]; since: number }>('olderMessages', { conversationId: 'general', before: Number.MAX_SAFE_INTEGER })
     const top = first.messages.filter((m) => !m.threadId)
-    expect(top).toHaveLength(100)
-    const tied = ['general 010', 'general 011']
-    expect(tied).toContain(top[0]!.text)
+    // The newest 100 plus the one tied with the oldest of them.
+    expect(top).toHaveLength(101)
+    expect(top.slice(0, 2).map((m) => m.text)).toEqual(['general 010', 'general 011'])
+    expect(top[0]!.at).toBe(top[1]!.at)
     expect(first.since).toBe(top[0]!.at)
     const second = await install.clients.owner.call<{ messages: Message[]; since: number }>('olderMessages', { conversationId: 'general', before: first.since })
     expect(second.since).toBe(0)
     const fillers = [...second.messages, ...first.messages].filter((m) => m.text.startsWith('general '))
-    // Check chronology separately from membership. The older-page query orders by time alone.
-    const times = fillers.map((m) => m.at)
-    expect(times).toEqual([...times].sort((a, b) => a - b))
-    const missing = tied.find((text) => text !== top[0]!.text)
-    expect(fillers.map((m) => m.text).sort()).toEqual(ALL_FILLERS.filter((t) => t !== missing))
+    expect(fillers.map((m) => m.text)).toEqual(ALL_FILLERS)
     // Everything else back to the start still comes, the owner's history from before the invite included.
     expect(texts(second.messages)).toEqual(expect.arrayContaining(['before invite: budget draft', 'before invite: launch plan', 'old thread: release checklist', 'Summarize the day', 'routine reply: nothing urgent today']))
   })
