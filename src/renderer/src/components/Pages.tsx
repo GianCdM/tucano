@@ -4587,7 +4587,7 @@ function VoiceConversationCard(): ReactNode {
                   onClick={() => void apply({ provider: id })}
                 >
                   <span>
-                    <b>{id === 'gemini' ? 'Gemini Live' : 'OpenAI'}</b>
+                    <b>{L(id === 'gemini' ? 'ui.voiceConversation.providerGeminiName' : 'ui.voiceConversation.providerOpenaiName')}</b>
                     {!spec.supported && <span className="muted"> · {L('ui.voiceConversation.comingSoon')}</span>}
                   </span>
                   <small>{id === 'gemini' ? L('ui.voiceConversation.providerGeminiHint') : L('ui.voiceConversation.providerOpenaiHint')}</small>
