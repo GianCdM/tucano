@@ -63,6 +63,7 @@ import { setChannelHidden, setHidden, topLabel, useAvailable, useHidden, useHidd
 import { TourOffer } from './Coach'
 import { markStoreSeen, storeSeen } from './store/seen'
 import { MiniAppMark } from './MiniApp'
+import { InCallMark } from './VoiceConversation'
 
 // Every face in the sidebar, the Tuca's too: who is on the team stands out from the menu,
 // whose rows keep their small icons (styles.css).
@@ -817,6 +818,7 @@ const ChannelItem = memo(function ChannelItem({ id, name, unread, closed }: { id
     <button {...chatDrop(id)} className={`nav-item ${active ? 'is-active' : ''} ${unread ? 'is-unread' : ''} ${attention ? 'is-attention' : ''}`} onClick={() => navigate({ kind: 'conversation', id })}>
       <Icon name={closed ? 'lock' : 'hash'} />
       <span className="nav-item__label">{name}</span>
+      <InCallMark conversationId={id} />
       {waiting ? <WaitingMark title={waiting} /> : <LiveDot working={working} />}
       {unread ? <span key={unread} className="badge badge--soft">{unread}</span> : null}
     </button>
@@ -878,6 +880,7 @@ const AgentRow = memo(function AgentRow({ id, dm, unread, owner }: { id: string;
       <button {...(dm && chatDrop(dm))} className={`nav-item ${active ? 'is-active' : ''} ${unread && !working ? 'is-unread' : ''} ${attention ? 'is-attention' : ''}`} onClick={() => (dm ? navigate({ kind: 'conversation', id: dm }) : agent.archived ? navigate({ kind: 'agent', id }) : void openDm(id))}>
         <AgentAvatar agent={agent} size={FACE_SIZE} busy={working} asks={attention} />
         <span className="nav-item__label">{agent.name}</span>
+        <InCallMark conversationId={dm} />
         {ended ? <span className="nav-item__meta nav-item__ended">{ended === 'stopped' ? L('ui.sidebar.stoppedHalfway') : L('ui.sidebar.finished')}</span> : <RoleMeta role={agent.role} owner={owner} />}
         {agent.specialty?.state === 'studying' && <span className="nav-item__studying">{L('ui.specialty.studying')}</span>}
         {pct !== undefined && pct >= 0.8 && <span className={`dot ${pct >= 1 ? 'dot--danger' : 'dot--warn'}`} title={pct >= 1 ? L('ui.sidebar.hitTheMonthlyLimit') : L('ui.sidebar.over80OfTheLimitUsed')} />}

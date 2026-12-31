@@ -20,14 +20,16 @@ vi.mock('../src/renderer/src/store', () => ({
   setTab: vi.fn(),
   realtimeStart: vi.fn(),
   realtimeRecordTurn: vi.fn(),
-  realtimeCallTool: vi.fn()
+  realtimeCallTool: vi.fn(),
+  toast: vi.fn()
 }))
 
 vi.mock('../src/renderer/src/voice', () => ({
   canRecord: () => true
 }))
 
-import { AGENT_SLOW_MS, AGENT_START_MS, checkPending, mergeTranscript, waitingNote, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
+import { AGENT_SLOW_MS, AGENT_START_MS, checkPending, InCallMark, mergeTranscript, waitingNote, VoiceCallBar, VoiceCallDock, VoiceConversationButton, VoiceConversationModal, VoiceSessionBlock } from '../src/renderer/src/components/VoiceConversation'
+import { callPhase, clearCall, publishCall, startCall, type CallView } from '../src/renderer/src/voice-call'
 import { shownMessages } from '../src/renderer/src/routine-runs'
 import type { Message } from '../src/shared/types'
 
@@ -176,5 +178,95 @@ describe('VoiceConversation UI', () => {
     step = checkPending(step.remaining, done, name, at(AGENT_SLOW_MS + 10_000), notified)
     expect(step.notes).toEqual([expect.stringContaining('Nina finished in #geral: Resumo pronto.')])
     expect(step.remaining).toEqual([])
+  })
+
+  describe('call bar', () => {
+    const view = (over: Partial<CallView> = {}): CallView => ({ state: 'listening', error: '', muted: false, typing: false, level: 0.4, items: [], waits: [], elapsedSec: 134, sessionId: 'vs-1', ...over })
+    const controls = { end: vi.fn(), toggleMute: vi.fn(), setTyping: vi.fn(), sendText: vi.fn() }
+    const call = (over: Partial<CallView> = {}): void => void publishCall(startCall('c-geral'), view(over), controls)
+    afterEach(() => clearCall())
+
+    it('says what the call is doing from its state and lines', () => {
+      expect(callPhase(undefined)).toBe('connecting')
+      expect(callPhase(view())).toBe('listen')
+      expect(callPhase(view({ items: [{ id: 1, role: 'user', text: 'Faz um teste', final: false }] }))).toBe('listen')
+      expect(callPhase(view({ items: [{ id: 1, role: 'user', text: 'Faz um teste', final: true }] }))).toBe('think')
+      expect(callPhase(view({ state: 'speaking' }))).toBe('speak')
+      expect(callPhase(view({ waits: [{ name: 'Nina', since: 0 }], items: [{ id: 1, role: 'assistant', text: 'Chamei a Nina', final: true }] }))).toBe('wait')
+      expect(callPhase(view({ typing: true }))).toBe('type')
+      expect(callPhase(view({ state: 'closed' }))).toBe('closed')
+    })
+
+    it('turns the composer into the call controls, with what is heard live and where the call is', () => {
+      setLang('pt')
+      call({ items: [{ id: 1, role: 'user', text: 'Faz um teste com a Nina', final: false }] })
+      const html = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(html).toContain('voice-glow is-listen')
+      expect(html).toContain('Ouvindo')
+      expect(html).toContain('2:14')
+      expect(html).toContain('#geral')
+      expect(html).toContain('Faz um teste com a Nina')
+      expect(html).toContain('Encerrar')
+      expect(html).toContain('Silenciar')
+      expect(html).toContain('Digitar')
+    })
+
+    it('shows who it waits on, Eco speaking, and the field with the mic paused while typing', () => {
+      setLang('pt')
+      call({ waits: [{ name: 'Nina', since: Date.now() - 24_000 }] })
+      const waiting = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(waiting).toContain('Aguardando Nina')
+      expect(waiting).toContain('0:24')
+      expect(waiting).toContain('Pode continuar falando com o Eco enquanto isso')
+
+      call({ state: 'speaking' })
+      const speaking = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(speaking).toContain('Eco falando')
+      expect(speaking).toContain('voice-glow is-speak')
+
+      call({ typing: true })
+      const typing = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(typing).toContain('<input')
+      expect(typing).toContain('Escreva ou cole um link pro Eco')
+      expect(typing).toContain('Pausado enquanto você digita')
+      expect(typing).toContain('voice-callbar__mic is-type')
+    })
+
+    it('keeps a failure on the bar with the way to settings', () => {
+      setLang('en')
+      call({ state: 'closed', error: 'Microphone is not available' })
+      const html = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(html).toContain('Microphone is not available')
+      expect(html).toContain('Open Settings')
+      expect(html).not.toContain('voice-glow')
+    })
+
+    it('stays in its conversation: a strip back elsewhere, the mark on its row, no second call button', () => {
+      setLang('pt')
+      state.settings = { realtime: { enabled: true, provider: 'gemini' }, realtimeKeys: { gemini: true } }
+      call()
+      expect(renderToStaticMarkup(<VoiceCallDock conversationId="c-geral" />)).toBe('')
+      const dock = renderToStaticMarkup(<VoiceCallDock conversationId="c-dados" />)
+      expect(dock).toContain('Em chamada com Eco')
+      expect(dock).toContain('#geral')
+      expect(dock).toContain('Voltar')
+      expect(renderToStaticMarkup(<InCallMark conversationId="c-geral" />)).toContain('em chamada')
+      expect(renderToStaticMarkup(<InCallMark conversationId="c-dados" />)).toBe('')
+      expect(renderToStaticMarkup(<VoiceConversationButton conversationId="c-dados" />)).toBe('')
+      clearCall()
+      expect(renderToStaticMarkup(<VoiceConversationButton conversationId="c-dados" />)).toContain('voice-conv-btn')
+    })
+
+    it('marks the block of the call going on as live and open', () => {
+      setLang('pt')
+      call()
+      const turn = (id: string, sid: string): Message => ({ id, conversationId: 'c-geral', author: { kind: 'person', id: 'p1' }, text: `fala ${id}`, at: 1, voiceSessionId: sid }) as Message
+      const live = renderToStaticMarkup(<VoiceSessionBlock messages={[turn('a', 'vs-1')]} />)
+      expect(live).toContain('ao vivo')
+      expect(live).toContain('fala a')
+      const old = renderToStaticMarkup(<VoiceSessionBlock messages={[turn('b', 'vs-0')]} />)
+      expect(old).not.toContain('ao vivo')
+      expect(old).not.toContain('fala b')
+    })
   })
 })
