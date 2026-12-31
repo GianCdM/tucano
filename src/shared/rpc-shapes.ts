@@ -75,6 +75,7 @@ export const SHAPES: Record<Method, Record<string, string>> = {
   voiceRemoveModel: { model: 's' },
   realtimeStatus: {},
   realtimeConfigure: { enabled: 'b?', provider: '[gemini,openai]?', apiKey: 's?', clearKey: 'b?', idleTimeoutSec: 'n?', providerSettings: 'o?' },
+  realtimeOptions: { provider: '[gemini,openai]' },
   realtimeStart: { conversationId: 's?' },
   realtimeRecordTurn: { conversationId: 's', role: '[user,assistant]', text: 's', sessionId: 's?', at: 'n?' },
   realtimeCallTool: { conversationId: 's', name: 's', args: 'o' },

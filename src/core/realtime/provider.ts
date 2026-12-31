@@ -1,4 +1,4 @@
-import type { RealtimeProviderId, RealtimeSessionGrant, RealtimeToolDecl, RealtimeTurn } from '../../shared/realtime'
+import type { RealtimeOptions, RealtimeProviderId, RealtimeSessionGrant, RealtimeToolDecl, RealtimeTurn } from '../../shared/realtime'
 
 export interface MintSessionInput {
   apiKey: string
@@ -18,4 +18,7 @@ export interface RealtimeProvider {
   readonly id: RealtimeProviderId
   readonly defaultModel: string
   mintSession(input: MintSessionInput, fetchImpl?: FetchLike): Promise<RealtimeSessionGrant>
+  // The models and voices to pick in the settings, asked of the provider with the person's key, for a call in
+  // `language` (BCP-47). Each list it can't get comes back as the basic one (shared/realtime.ts).
+  listOptions(apiKey: string, language: string, fetchImpl?: FetchLike): Promise<RealtimeOptions>
 }

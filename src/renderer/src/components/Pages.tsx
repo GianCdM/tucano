@@ -23,10 +23,15 @@ import {
   DEFAULT_REALTIME_PROVIDER,
   REALTIME_PROVIDER_DEFAULTS,
   VOICE_CONTEXT_PRESETS,
+  basicRealtimeOptions,
+  chosenModel,
   resolveVoiceContext,
+  type RealtimeOptions,
   type RealtimeProviderId,
   type VoiceContextPreset,
-  type VoiceProviderSettings
+  type VoiceOption,
+  type VoiceProviderSettings,
+  type VoiceStyle
 } from '../../../shared/realtime'
 import { VoiceConversationModal } from './VoiceConversation'
 import {
@@ -39,6 +44,7 @@ import {
   openDm,
   refreshEngines,
   realtimeConfigure,
+  realtimeOptions,
   saveAgent,
   settleDraft,
   toast,
@@ -4348,6 +4354,100 @@ function VoiceCard(): ReactNode {
 // One subject of the page, from settings-structure.ts: its tile and name over its cards. A part that
 // lives in another component or file is wrapped the same way, so the jump row and the search can
 // take the page to it.
+// The select's entry for typing a model that isn't listed.
+const OWN_MODEL = '__own'
+
+// A voice as the list says it: its name, how it sounds and its gender, when known.
+const STYLE_WORDS: Record<VoiceStyle, string> = {
+  bright: 'ui.voiceConversation.style.bright',
+  upbeat: 'ui.voiceConversation.style.upbeat',
+  informative: 'ui.voiceConversation.style.informative',
+  firm: 'ui.voiceConversation.style.firm',
+  excitable: 'ui.voiceConversation.style.excitable',
+  youthful: 'ui.voiceConversation.style.youthful',
+  breezy: 'ui.voiceConversation.style.breezy',
+  easygoing: 'ui.voiceConversation.style.easygoing',
+  breathy: 'ui.voiceConversation.style.breathy',
+  clear: 'ui.voiceConversation.style.clear',
+  smooth: 'ui.voiceConversation.style.smooth',
+  gravelly: 'ui.voiceConversation.style.gravelly',
+  soft: 'ui.voiceConversation.style.soft',
+  even: 'ui.voiceConversation.style.even',
+  mature: 'ui.voiceConversation.style.mature',
+  forward: 'ui.voiceConversation.style.forward',
+  friendly: 'ui.voiceConversation.style.friendly',
+  casual: 'ui.voiceConversation.style.casual',
+  gentle: 'ui.voiceConversation.style.gentle',
+  lively: 'ui.voiceConversation.style.lively',
+  knowledgeable: 'ui.voiceConversation.style.knowledgeable',
+  warm: 'ui.voiceConversation.style.warm'
+}
+const GENDER_WORDS = { female: 'ui.voiceConversation.gender.female', male: 'ui.voiceConversation.gender.male', neutral: 'ui.voiceConversation.gender.neutral' } as const
+export function voiceLabel(v: VoiceOption): string {
+  // A style from the basic list is one of ours, said in the app's language; one the provider wrote, as written.
+  const style = v.style ? (v.style in STYLE_WORDS ? L(STYLE_WORDS[v.style as VoiceStyle]) : v.style) : ''
+  return [v.name, style, v.gender ? L(GENDER_WORDS[v.gender]) : ''].filter(Boolean).join(' · ')
+}
+
+// The model and the voice, picked from what the provider lists (or the basic lists), with a model of one's own
+// typed when it isn't listed.
+export function VoicePickers({ provider, pSettings, options, saving, apply }: { provider: RealtimeProviderId; pSettings: VoiceProviderSettings; options: RealtimeOptions; saving: boolean; apply: (patch: Parameters<typeof realtimeConfigure>[0]) => Promise<void> }): ReactNode {
+  const [typingModel, setTypingModel] = useState(false)
+  const defaultModel = REALTIME_PROVIDER_DEFAULTS[provider].defaultModel
+  // The old default saved by the old field is no choice (shared/realtime.ts): it shows as the recommended one.
+  const model = chosenModel(provider, pSettings.model) ?? ''
+  const ownModel = typingModel || (!!model && !options.models.some((m) => m.id === model))
+  const voice = pSettings.voice ?? ''
+  const voices: VoiceOption[] = voice && !options.voices.some((v) => v.id === voice) ? [{ id: voice, name: voice }, ...options.voices] : options.voices
+  return (
+    <>
+      <Field label={L('ui.voiceConversation.modelLabel')} hint={options.listed.models ? L('ui.voiceConversation.modelListedHint') : L('ui.voiceConversation.modelBasicHint')}>
+        <select
+          aria-label={L('ui.voiceConversation.modelLabel')}
+          value={ownModel ? OWN_MODEL : model}
+          disabled={saving}
+          onChange={(e) => {
+            const v = e.target.value
+            setTypingModel(v === OWN_MODEL)
+            if (v !== OWN_MODEL) void apply({ provider, providerSettings: { model: v } })
+          }}
+        >
+          {options.models.map((m) => (
+            <option key={m.id} value={m.id === defaultModel ? '' : m.id}>
+              {m.id === defaultModel ? L('ui.voiceConversation.modelRecommended', { model: m.id }) : (m.label ?? m.id)}
+            </option>
+          ))}
+          <option value={OWN_MODEL}>{L('ui.voiceConversation.modelOther')}</option>
+        </select>
+        {ownModel && (
+          <input
+            key={`rt-model-${provider}-${model}`}
+            aria-label={L('ui.voiceConversation.modelOther')}
+            defaultValue={model}
+            placeholder={defaultModel}
+            onBlur={(e) => void apply({ provider, providerSettings: { model: e.target.value.trim() } })}
+          />
+        )}
+      </Field>
+      <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={options.listed.voices ? L('ui.voiceConversation.voiceListedHint') : L('ui.voiceConversation.voiceBasicHint')}>
+        <select
+          aria-label={L('ui.voiceConversation.voiceNameLabel')}
+          value={voice}
+          disabled={saving}
+          onChange={(e) => void apply({ provider, providerSettings: { voice: e.target.value } })}
+        >
+          <option value="">{L('ui.voiceConversation.voiceDefault')}</option>
+          {voices.map((v) => (
+            <option key={v.id} value={v.id}>
+              {voiceLabel(v)}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </>
+  )
+}
+
 function VoiceConversationCard(): ReactNode {
   const realtime = useStore((s) => s.settings.realtime)
   const keys = useStore((s) => s.settings.realtimeKeys)
@@ -4363,6 +4463,17 @@ function VoiceConversationCard(): ReactNode {
   const [error, setError] = useState('')
   const [advanced, setAdvanced] = useState(false)
   const [liveOpen, setLiveOpen] = useState(false)
+  // What can be picked: the basic lists at once, the provider's (read in the core, with the key) when they come.
+  const [options, setOptions] = useState<RealtimeOptions>(() => basicRealtimeOptions(provider))
+  useEffect(() => {
+    if (!advanced) return
+    let live = true
+    setOptions(basicRealtimeOptions(provider))
+    if (hasKey && REALTIME_PROVIDER_DEFAULTS[provider].supported) void realtimeOptions(provider).then((o) => live && setOptions(o)).catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [advanced, provider, hasKey])
 
   const apply = async (patch: Parameters<typeof realtimeConfigure>[0]): Promise<void> => {
     setSaving(true)
@@ -4518,22 +4629,7 @@ function VoiceConversationCard(): ReactNode {
 
         {advanced && (
           <div className="voice-advanced__body">
-            <Field label={L('ui.voiceConversation.modelLabel')} hint={REALTIME_PROVIDER_DEFAULTS[provider].defaultModel}>
-              <input
-                key={`rt-model-${provider}`}
-                defaultValue={pSettings.model ?? ''}
-                placeholder={REALTIME_PROVIDER_DEFAULTS[provider].defaultModel}
-                onBlur={(e) => void apply({ provider, providerSettings: { model: e.target.value.trim() } })}
-              />
-            </Field>
-            <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={L('ui.voiceConversation.voiceNameHint')}>
-              <input
-                key={`rt-voice-${provider}`}
-                defaultValue={pSettings.voice ?? ''}
-                placeholder="Puck"
-                onBlur={(e) => void apply({ provider, providerSettings: { voice: e.target.value.trim() } })}
-              />
-            </Field>
+            <VoicePickers provider={provider} pSettings={pSettings} options={options} saving={saving} apply={apply} />
             <Field label={L('ui.voiceConversation.recentTurnsLabel')}>
               <input
                 key={`rt-turns-${provider}-${resolved.preset}`}

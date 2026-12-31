@@ -1,7 +1,7 @@
 // Gemini Live ephemeral token provider.
 // Mints a single-use short-lived token via REST so the master API key never reaches the browser.
 import { L } from '../../shared/lang'
-import { REALTIME_PROVIDER_DEFAULTS, type RealtimeSessionGrant } from '../../shared/realtime'
+import { basicRealtimeOptions, REALTIME_PROVIDER_DEFAULTS, type RealtimeOptions, type RealtimeSessionGrant, type VoiceOption } from '../../shared/realtime'
 import type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com'
@@ -50,9 +50,58 @@ export function geminiSchema(v: unknown): unknown {
   return out
 }
 
+const LIST_TIMEOUT_MS = 8_000
+const MAX_PAGES = 5
+
+// The models this key may open a live call with: those that take bidiGenerateContent. The recommended one
+// first even when the key's list doesn't name it (it may be new to the list, or not open to this key yet: the
+// call then says so).
+async function liveModels(apiKey: string, fetchImpl: FetchLike): Promise<string[]> {
+  const ids: string[] = []
+  let token = ''
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const res = await fetchImpl(`${GEMINI_API_BASE}/v1beta/models?pageSize=1000${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`, { headers: { 'x-goog-api-key': apiKey }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
+    if (!res.ok) throw new Error(`models ${res.status}`)
+    const data = (await res.json()) as { models?: { name?: string; supportedGenerationMethods?: string[] }[]; nextPageToken?: string }
+    for (const m of data.models ?? []) if (m.name && m.supportedGenerationMethods?.includes('bidiGenerateContent')) ids.push(m.name.replace(/^models\//, ''))
+    if (!data.nextPageToken) break
+    token = data.nextPageToken
+  }
+  return ids
+}
+
+// The provider's ready-made voices for the call's language, with how each sounds and its gender when told.
+async function liveVoices(apiKey: string, language: string, fetchImpl: FetchLike): Promise<VoiceOption[]> {
+  const res = await fetchImpl(`${GEMINI_API_BASE}/v1beta/voices?type=prebuilt&languageCode=${encodeURIComponent(language)}&pageSize=200`, { headers: { 'x-goog-api-key': apiKey }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
+  if (!res.ok) throw new Error(`voices ${res.status}`)
+  const data = (await res.json()) as { voices?: Record<string, unknown>[] }
+  const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 160) : undefined)
+  return (data.voices ?? []).flatMap((v) => {
+    const id = text(v['id'])
+    if (!id) return []
+    const gender = v['gender']
+    const style = text(v['description']) ?? text(v['persona'])
+    return [{ id, name: text(v['displayName']) ?? text(v['display_name']) ?? id, ...(style ? { style } : {}), ...(gender === 'female' || gender === 'male' || gender === 'neutral' ? { gender } : {}) }]
+  })
+}
+
 export const geminiProvider: RealtimeProvider = {
   id: 'gemini',
   defaultModel: REALTIME_PROVIDER_DEFAULTS.gemini.defaultModel,
+
+  async listOptions(apiKey: string, language: string, fetchImpl: FetchLike = fetch): Promise<RealtimeOptions> {
+    const basic = basicRealtimeOptions('gemini')
+    const [models, voices] = await Promise.allSettled([liveModels(apiKey, fetchImpl), liveVoices(apiKey, language, fetchImpl)])
+    for (const r of [models, voices]) if (r.status === 'rejected') console.warn('[realtime] gemini options', r.reason instanceof Error ? r.reason.message : r.reason)
+    const first = this.defaultModel
+    const listed = models.status === 'fulfilled' && models.value.length ? [first, ...models.value.filter((m) => m !== first)] : undefined
+    const heard = voices.status === 'fulfilled' && voices.value.length ? voices.value : undefined
+    return {
+      models: listed ? listed.map((id) => ({ id })) : basic.models,
+      voices: heard ?? basic.voices,
+      listed: { models: !!listed, voices: !!heard }
+    }
+  },
 
   async mintSession(input: MintSessionInput, fetchImpl: FetchLike = fetch): Promise<RealtimeSessionGrant> {
     const model = input.model.trim() || this.defaultModel

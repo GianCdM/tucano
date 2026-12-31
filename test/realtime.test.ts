@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildRealtimeContext, buildRealtimeTools, geminiProvider, requestState, selectRecentTurns, type VoiceRequest } from '../src/core/realtime'
-import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeSessionGrant } from '../src/shared/realtime'
+import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeOptions, type RealtimeSessionGrant } from '../src/shared/realtime'
 import { setLang } from '../src/shared/lang'
 import type { Agent, Message, Settings } from '../src/shared/types'
 import type { Snapshot } from '../src/shared/rpc'
@@ -209,6 +209,29 @@ describe('realtime voice helpers', () => {
     expect(none.systemPrompt).not.toContain('Not working on anything now')
   })
 
+  it("lists the key's live models and the language's voices, and the basic lists when it can't", async () => {
+    const asked: string[] = []
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const s = String(url)
+      asked.push(s)
+      expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('k')
+      if (s.includes('/models') && !s.includes('pageToken')) return new Response(JSON.stringify({ models: [{ name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-live-1', supportedGenerationMethods: ['bidiGenerateContent'] }], nextPageToken: 'p2' }))
+      if (s.includes('/models')) return new Response(JSON.stringify({ models: [{ name: 'models/gemini-3.8-live', supportedGenerationMethods: ['generateContent', 'bidiGenerateContent'] }] }))
+      return new Response(JSON.stringify({ voices: [{ id: 'v1', displayName: 'Ana', description: 'Calm narrator', gender: 'female' }, { id: 'v2' }] }))
+    })
+    const o = await geminiProvider.listOptions('k', 'pt-BR', fetchMock)
+    // Only those that open a live call, every page, with the recommended one first even if the key's list lacks it.
+    expect(o.models.map((m) => m.id)).toEqual(['gemini-4-live', 'gemini-live-1', 'gemini-3.8-live'])
+    expect(o.voices).toEqual([{ id: 'v1', name: 'Ana', style: 'Calm narrator', gender: 'female' }, { id: 'v2', name: 'v2' }])
+    expect(o.listed).toEqual({ models: true, voices: true })
+    expect(asked.find((u) => u.includes('/voices'))).toContain('type=prebuilt&languageCode=pt-BR')
+
+    const down = await geminiProvider.listOptions('k', 'pt-BR', vi.fn(async () => new Response('{}', { status: 403 })))
+    expect(down.listed).toEqual({ models: false, voices: false })
+    expect(down.models[0]?.id).toBe('gemini-4-live')
+    expect(down.voices.map((v) => v.id)).toContain('Zephyr')
+  })
+
   it('mints Gemini ephemeral token with v1alpha and falls back to v1beta on 404', async () => {
     const calls: string[] = []
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -267,6 +290,10 @@ describe('realtime RPC integration in core', () => {
 
     // Missing key fails cleanly
     await expect(client.call('realtimeStart', {})).rejects.toThrow()
+    // Without a key there is no one to ask: the basic lists, said to be so.
+    const basic = await client.call<RealtimeOptions>('realtimeOptions', { provider: 'gemini' })
+    expect(basic.listed).toEqual({ models: false, voices: false })
+    expect(basic.models[0]?.id).toBe('gemini-4-live')
 
     // Save key + enable + change Gemini preset without touching OpenAI
     const configured = await client.call<RealtimeConfigView>('realtimeConfigure', {

@@ -7,7 +7,7 @@ import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from '.
 import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
 import { mentioned } from './context'
 import { agentActivity } from './agent-activity'
-import { chosenModel, DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult, type VoiceProviderSettings } from '../shared/realtime'
+import { basicRealtimeOptions, chosenModel, DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult, type VoiceProviderSettings } from '../shared/realtime'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -4507,6 +4507,15 @@ const api: Handlers = {
         c.people[0]!.id === ctx.person.id
     )
     return buildRealtimeConfigView(next, realtimeKeyMap(), existing?.id)
+  },
+
+  // The models and voices to pick, asked of the provider here: the key never goes to the window. Without a key,
+  // or with the provider unreachable, the basic lists.
+  realtimeOptions: async ({ provider }) => {
+    const apiKey = await secrets.get(realtimeSecret(provider))
+    const impl = REALTIME_PROVIDER_DEFAULTS[provider].supported ? getRealtimeProvider(provider) : undefined
+    if (!apiKey || !impl) return basicRealtimeOptions(provider)
+    return impl.listOptions(apiKey, settings().language === 'en' ? 'en-US' : 'pt-BR')
   },
 
   realtimeStart: async ({ conversationId } = {}, ctx) => {

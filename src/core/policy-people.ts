@@ -381,6 +381,7 @@ export const NEEDS: Record<Method, Need> = {
   voiceCancelDownload: 'admin',
   voiceRemoveModel: 'admin',
   realtimeConfigure: 'admin',
+  realtimeOptions: 'admin', // asks the provider with the Tucano's key: who sets the call up
   // what an agent's page shows about the apps, read-only (a server has none: it says so)
   desktopStatus: 'anyone',
   installedApps: 'anyone',

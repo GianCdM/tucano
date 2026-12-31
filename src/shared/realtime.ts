@@ -70,6 +70,51 @@ export function chosenModel(provider: RealtimeProviderId, model: string | undefi
   return m && m !== REALTIME_PROVIDER_DEFAULTS[provider].defaultModel && !PAST_DEFAULT_MODELS[provider].includes(m) ? m : undefined
 }
 
+// What the settings offer to pick for a provider: its live models (the recommended one first) and its voices.
+// `listed`: whether each list came from the provider with the person's key, or is the basic one below.
+export interface VoiceModelOption {
+  id: string
+  label?: string
+}
+export interface VoiceOption {
+  id: string
+  name: string
+  style?: string // a word for how it sounds; from the basic list, a key of VOICE_STYLES
+  gender?: 'female' | 'male' | 'neutral'
+}
+export interface RealtimeOptions {
+  models: VoiceModelOption[]
+  voices: VoiceOption[]
+  listed: { models: boolean; voices: boolean }
+}
+
+// When the provider can't be asked (no key yet, offline, refused): what its documentation lists. Gemini's
+// featured voices, each with its style; it gives no gender for them.
+export const VOICE_STYLES = ['bright', 'upbeat', 'informative', 'firm', 'excitable', 'youthful', 'breezy', 'easygoing', 'breathy', 'clear', 'smooth', 'gravelly', 'soft', 'even', 'mature', 'forward', 'friendly', 'casual', 'gentle', 'lively', 'knowledgeable', 'warm'] as const
+export type VoiceStyle = (typeof VOICE_STYLES)[number]
+const featured = (pairs: [string, VoiceStyle][]): VoiceOption[] => pairs.map(([id, style]) => ({ id, name: id, style }))
+export const BASIC_REALTIME_OPTIONS: Record<RealtimeProviderId, { models: string[]; voices: VoiceOption[] }> = {
+  gemini: {
+    models: ['gemini-4-live', 'gemini-live-1'],
+    voices: featured([
+      ['Zephyr', 'bright'], ['Puck', 'upbeat'], ['Charon', 'informative'], ['Kore', 'firm'], ['Fenrir', 'excitable'],
+      ['Leda', 'youthful'], ['Orus', 'firm'], ['Aoede', 'breezy'], ['Callirrhoe', 'easygoing'], ['Autonoe', 'bright'],
+      ['Enceladus', 'breathy'], ['Iapetus', 'clear'], ['Umbriel', 'easygoing'], ['Algieba', 'smooth'], ['Despina', 'smooth'],
+      ['Erinome', 'clear'], ['Algenib', 'gravelly'], ['Rasalgethi', 'informative'], ['Laomedeia', 'upbeat'], ['Achernar', 'soft'],
+      ['Alnilam', 'firm'], ['Schedar', 'even'], ['Gacrux', 'mature'], ['Pulcherrima', 'forward'], ['Achird', 'friendly'],
+      ['Zubenelgenubi', 'casual'], ['Vindemiatrix', 'gentle'], ['Sadachbia', 'lively'], ['Sadaltager', 'knowledgeable'], ['Sulafat', 'warm']
+    ])
+  },
+  openai: { models: ['gpt-realtime-mini'], voices: [] }
+}
+
+// The basic lists as options: the recommended model first.
+export function basicRealtimeOptions(provider: RealtimeProviderId): RealtimeOptions {
+  const basic = BASIC_REALTIME_OPTIONS[provider]
+  const first = REALTIME_PROVIDER_DEFAULTS[provider].defaultModel
+  return { models: [first, ...basic.models.filter((m) => m !== first)].map((id) => ({ id })), voices: basic.voices, listed: { models: false, voices: false } }
+}
+
 export const VOICE_CONTEXT_PRESET_DEFAULTS: Record<VoiceContextPreset, Omit<ResolvedVoiceContext, 'preset'>> = {
   compact: { recentTurns: 6, maxHistoryChars: 4_000, agentDetail: 'compact', compressionTokens: 8_192 },
   balanced: { recentTurns: 12, maxHistoryChars: 10_000, agentDetail: 'compact', compressionTokens: 16_384 },

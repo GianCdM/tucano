@@ -19,7 +19,7 @@ import type { WhatsAppAccess, WhatsAppChat, WhatsAppNumber, WhatsAppNumberInput,
 import type { Connectable, HarnessConnect, HarnessKey, HarnessLevel, McpInfo } from './harness-keys'
 import type { TucaLeave, Task, TaskInput, Os, Account, AccountEngine, ActivityEntry, Delegation, Device, Inbox, Agent, BrowserInput, BrowserSessions, Approval, Artifact, ImageUpload, FileUpload, BrowserView, ComputerInfo, Connector, ConnectorInput, ConnectorPatch, ConnectorScope, ConnectorTool, HarnessMcp, Conversation, EngineId, Invite, Memory, Person, PersonAccess, Role, MemoryScope, Message, Step, Routine, RoutineInput, Report, Settings, SetupState, LoginKey, LoginScreen, LocalSkill, Skill, SkillInput, SkillVersion, Trigger, UsageReport, LocalInfo, VoiceModelId, VoiceStatus, ProposalsResult, AgentApp } from './types'
 import type { AccountState } from './account'
-import type { RealtimeConfigView, RealtimeProviderId, RealtimeSessionGrant, RealtimeToolResult, VoiceProviderSettings } from './realtime'
+import type { RealtimeConfigView, RealtimeOptions, RealtimeProviderId, RealtimeSessionGrant, RealtimeToolResult, VoiceProviderSettings } from './realtime'
 import type { SocialLinks } from './social'
 import type { StoreAccount, StoreEntry, StoreLang, StorePublication, StoreSubmission } from './store-data'
 import type { StoreAdded, StoreReview } from './store-plan'
@@ -138,6 +138,7 @@ export interface Api {
   voiceRemoveModel(p: { model: VoiceModelId }): void
   realtimeStatus(): Promise<RealtimeConfigView>
   realtimeConfigure(p: { enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView>
+  realtimeOptions(p: { provider: RealtimeProviderId }): Promise<RealtimeOptions>
   realtimeStart(p: { conversationId?: string }): Promise<RealtimeSessionGrant>
   realtimeRecordTurn(p: { conversationId: string; role: 'user' | 'assistant'; text: string; sessionId?: string; at?: number }): { id: string } | null
   realtimeCallTool(p: { conversationId: string; name: string; args: Record<string, unknown> }): Promise<RealtimeToolResult>

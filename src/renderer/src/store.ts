@@ -10,7 +10,7 @@ import { L, setLang } from '../../shared/lang'
 import type { Answer } from '../../shared/questions'
 import type { HermesPreview } from '../../shared/hermes-import'
 import type { CoreEvent, Method, MiniAppCallResult, MiniAppDataChange, MiniAppDataOp, ModelRefreshResult, Params, Snapshot } from '../../shared/rpc'
-import type { RealtimeConfigView, RealtimeProviderId, RealtimeSessionGrant, RealtimeToolResult, VoiceProviderSettings } from '../../shared/realtime'
+import type { RealtimeConfigView, RealtimeOptions, RealtimeProviderId, RealtimeSessionGrant, RealtimeToolResult, VoiceProviderSettings } from '../../shared/realtime'
 import type { AppProvider } from '../../shared/connector-catalog'
 import {
   artifactUrl,
@@ -1333,6 +1333,7 @@ export const cancelTranscribe = (id: string): Promise<void> => call('cancelTrans
 export const realtimeStatus = (): Promise<RealtimeConfigView> => call('realtimeStatus')
 export const realtimeConfigure = (p: { enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView> =>
   call('realtimeConfigure', p)
+export const realtimeOptions = (provider: RealtimeProviderId): Promise<RealtimeOptions> => call('realtimeOptions', { provider })
 export const realtimeStart = (conversationId?: string): Promise<RealtimeSessionGrant> =>
   call('realtimeStart', conversationId ? { conversationId } : {})
 export const realtimeRecordTurn = (
