@@ -80,6 +80,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private outCtx: AudioContext | null = null
   private outBus: GainNode | null = null
   private loopback: AecLoopback | null = null
+  private outputTimer: ReturnType<typeof setTimeout> | null = null
   private processor: ScriptProcessorNode | null = null
   private source: MediaStreamAudioSourceNode | null = null
   private activeSources = new Set<AudioBufferSourceNode>()
@@ -435,20 +436,32 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   }
 
   cue(kind: CueKind): void {
-    // In the call: on the voice's bus, which the echo canceller sees, so the open mic doesn't send it.
-    if (!this.closed && this.outCtx && this.outBus) {
-      if (this.outCtx.state === 'suspended') void this.outCtx.resume()
-      scheduleCue(this.outCtx, this.outBus, kind)
-      return
-    }
-    // After the call the mic is already off: straight to the speakers, on a context of its own.
-    try {
-      const ctx = new AudioContext()
-      const end = scheduleCue(ctx, ctx.destination, kind)
-      setTimeout(() => void ctx.close(), Math.max(0, end - ctx.currentTime) * 1000 + 100)
-    } catch {
-      // No audio output: the tone is only a nicety.
-    }
+    // On the voice's bus: during the call the echo canceller sees it, so the open mic doesn't send it; after
+    // the call, the output is still up for a moment (see releaseOutput) and already running.
+    if (!this.outCtx || !this.outBus) return
+    if (this.outCtx.state === 'suspended') void this.outCtx.resume()
+    const end = scheduleCue(this.outCtx, this.outBus, kind)
+    if (this.closed) this.releaseOutput(Math.max(0, end - this.outCtx.currentTime) * 1000 + 100)
+  }
+
+  // The output outlives the call by a tick, so the end tone the 'closed' event asks for plays on a context
+  // that is already running. A fresh one, made as the mic shuts down, may start too late to be heard (iOS).
+  // The mic and the socket are already stopped; only playback lingers, for as long as the tone lasts.
+  private releaseOutput(afterMs: number): void {
+    if (this.outputTimer) clearTimeout(this.outputTimer)
+    const ctx = this.outCtx
+    const loop = this.loopback
+    if (!ctx) return
+    this.outputTimer = setTimeout(() => {
+      this.outputTimer = null
+      loop?.close()
+      void ctx.close()
+      if (this.outCtx === ctx) {
+        this.outCtx = null
+        this.outBus = null
+        this.loopback = null
+      }
+    }, afterMs)
   }
 
   disconnect(reason = 'user'): void {
@@ -478,13 +491,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       void this.inCtx.close()
       this.inCtx = null
     }
-    this.loopback?.close()
-    this.loopback = null
-    this.outBus = null
-    if (this.outCtx) {
-      void this.outCtx.close()
-      this.outCtx = null
-    }
+    this.releaseOutput(0)
     if (this.ws) {
       try {
         this.ws.close()

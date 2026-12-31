@@ -20,6 +20,6 @@ export interface RealtimeTransport {
   injectNote(text: string, opts?: { quiet?: boolean }): void
   setIdleTimeout(ms: number): void
   disconnect(reason?: string): void
-  /** Plays a join/leave tone; works after disconnect too, for the end of the call. */
+  /** Plays a join/leave tone; right after disconnect too (same tick), for the end of the call. */
   cue(kind: CueKind): void
 }
