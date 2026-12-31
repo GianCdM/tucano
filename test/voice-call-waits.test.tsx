@@ -17,7 +17,7 @@ vi.mock('../src/renderer/src/store', () => ({
 vi.mock('../src/renderer/src/voice', () => ({ canRecord: () => true }))
 
 import { activityNotes, AGENT_SLOW_MS, askedNote, checkPending, idleLimitMs, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
-import { GeminiWebSocketTransport } from '../src/renderer/src/realtime/gemini-ws'
+import { GeminiWebSocketTransport, setupError } from '../src/renderer/src/realtime/gemini-ws'
 import type { Message } from '../src/shared/types'
 
 type Inner = {
@@ -147,6 +147,18 @@ describe('a request concludes when its work does', () => {
     const onJob = { 'dm-nina': [{ ...reply('r1', 'ok', 'done', 30_000), run: { status: 'done', job: 'other' } as unknown as Message['run'] }] }
     checkPending([p], onJob, name, 31_000, new Set(), (job) => (asked.push(job), 'working'))
     expect(asked).toEqual(['other'])
+  })
+})
+
+describe('a call that does not open', () => {
+  it('says a refused model plainly, with the field that changes it', () => {
+    const google = 'models/gemini-9-live is not found for API version v1alpha, or is not supported for bidiGenerateContent.'
+    const said = setupError(google, 'models/gemini-9-live')
+    expect(said).toContain('gemini-9-live')
+    expect(said).toMatch(/Avançado › Modelo|Advanced › Model/)
+    expect(said).toContain(google)
+    expect(setupError('Quota exceeded', 'models/gemini-4-live')).toBe('Quota exceeded') // anything else as Google says it
+    expect(setupError('', 'models/gemini-4-live')).toMatch(/Conexão de voz encerrada|Voice connection closed/)
   })
 })
 

@@ -4523,7 +4523,7 @@ function VoiceConversationCard(): ReactNode {
                 key={`rt-model-${provider}`}
                 defaultValue={pSettings.model ?? ''}
                 placeholder={REALTIME_PROVIDER_DEFAULTS[provider].defaultModel}
-                onBlur={(e) => void apply({ provider, providerSettings: { model: e.target.value.trim() || undefined } })}
+                onBlur={(e) => void apply({ provider, providerSettings: { model: e.target.value.trim() } })}
               />
             </Field>
             <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={L('ui.voiceConversation.voiceNameHint')}>
@@ -4531,7 +4531,7 @@ function VoiceConversationCard(): ReactNode {
                 key={`rt-voice-${provider}`}
                 defaultValue={pSettings.voice ?? ''}
                 placeholder="Puck"
-                onBlur={(e) => void apply({ provider, providerSettings: { voice: e.target.value.trim() || undefined } })}
+                onBlur={(e) => void apply({ provider, providerSettings: { voice: e.target.value.trim() } })}
               />
             </Field>
             <Field label={L('ui.voiceConversation.recentTurnsLabel')}>

@@ -11249,6 +11249,7 @@
   "ui.voiceConversation.maxHistoryCharsLabel": "Limite do histórico (caracteres)",
   "ui.voiceConversation.microphoneUnavailable": "O microfone não está disponível neste endereço (precisa de HTTPS ou localhost).",
   "ui.voiceConversation.modelLabel": "Modelo",
+  "ui.voiceConversation.modelUnavailable": "O modelo {model} não existe ou não está liberado pra esta chave do Gemini. Escolha outro em Configurações › Você › Conversa por voz › Avançado › Modelo, ou deixe vazio pra usar o padrão. (Google: {detail})",
   "ui.voiceConversation.mute": "Silenciar",
   "ui.voiceConversation.openInChat": "Ver no chat",
   "ui.voiceConversation.openSettings": "Abrir Configurações",

@@ -227,7 +227,7 @@ describe('realtime voice helpers', () => {
     const grant = await geminiProvider.mintSession(
       {
         apiKey: 'secret-key',
-        model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+        model: 'gemini-4-live',
         idleTimeoutSec: 60,
         conversationId: 'conv-1',
         systemPrompt: 'sys',
@@ -243,7 +243,7 @@ describe('realtime voice helpers', () => {
     if (grant.transport === 'websocket') {
       expect(grant.token).toBe('auth_tokens/ephemeral-123')
       expect(grant.url).toContain('v1beta.GenerativeService.BidiGenerateContentConstrained')
-      expect(grant.model).toBe('models/gemini-2.5-flash-native-audio-preview-12-2025')
+      expect(grant.model).toBe('models/gemini-4-live')
       expect(grant.compressionTokens).toBe(8192)
     }
   })
@@ -316,6 +316,27 @@ describe('realtime RPC integration in core', () => {
     expect(conv?.members).toEqual([])
 
     // Subsequent start reuses the same conversation and includes all voice tools
+    // The model: gemini-4-live unless one was picked, and the old default saved by the field counts as none.
+    const modelOf = async (): Promise<string> => {
+      const g = await client.call<RealtimeSessionGrant>('realtimeStart', {})
+      return g.transport === 'websocket' ? g.model : ''
+    }
+    const fresh = await client.call<RealtimeConfigView>('realtimeStatus')
+    expect(fresh.providers.gemini.model).toBeUndefined() // the field shows the default greyed, not as a value to save back
+    expect(await modelOf()).toBe('models/gemini-4-live')
+
+    // The old field showed the default as its value, and leaving it saved it: that is no choice.
+    const stale = await client.call<RealtimeConfigView>('realtimeConfigure', { provider: 'gemini', providerSettings: { model: 'gemini-2.5-flash-native-audio-preview-12-2025' } })
+    expect(stale.providers.gemini.model).toBeUndefined()
+    expect(await modelOf()).toBe('models/gemini-4-live')
+
+    // One picked by hand stays, and emptying the field goes back to the default.
+    const picked = await client.call<RealtimeConfigView>('realtimeConfigure', { provider: 'gemini', providerSettings: { model: 'gemini-live-1' } })
+    expect(picked.providers.gemini.model).toBe('gemini-live-1')
+    expect(await modelOf()).toBe('models/gemini-live-1')
+    const emptied = await client.call<RealtimeConfigView>('realtimeConfigure', { provider: 'gemini', providerSettings: { model: '' } })
+    expect(emptied.providers.gemini.model).toBeUndefined()
+    expect(await modelOf()).toBe('models/gemini-4-live')
     const grant2 = await client.call<RealtimeSessionGrant>('realtimeStart', {})
     expect(grant2.conversationId).toBe(grant.conversationId)
     expect(grant2.tools.map((t) => t.name)).toEqual(

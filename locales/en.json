@@ -11249,6 +11249,7 @@
   "ui.voiceConversation.maxHistoryCharsLabel": "History limit (characters)",
   "ui.voiceConversation.microphoneUnavailable": "Microphone is unavailable in this browser context (requires HTTPS or localhost).",
   "ui.voiceConversation.modelLabel": "Model",
+  "ui.voiceConversation.modelUnavailable": "The model {model} doesn't exist or isn't open to this Gemini key. Pick another in Settings › You › Voice conversation › Advanced › Model, or empty it to use the default. (Google: {detail})",
   "ui.voiceConversation.mute": "Mute",
   "ui.voiceConversation.openInChat": "Open in chat",
   "ui.voiceConversation.openSettings": "Open Settings",

@@ -46,7 +46,7 @@ export const REALTIME_PROVIDER_DEFAULTS: Record<
   { defaultModel: string; defaultPreset: VoiceContextPreset; supported: boolean }
 > = {
   gemini: {
-    defaultModel: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    defaultModel: 'gemini-4-live',
     defaultPreset: 'compact',
     supported: true
   },
@@ -55,6 +55,19 @@ export const REALTIME_PROVIDER_DEFAULTS: Record<
     defaultPreset: 'balanced',
     supported: false
   }
+}
+
+// Defaults this app had before. The settings field showed the default as its value and saved it when left, so
+// one of these saved means no choice: it follows the default, as the current default saved does.
+export const PAST_DEFAULT_MODELS: Record<RealtimeProviderId, readonly string[]> = {
+  gemini: ['gemini-2.5-flash-native-audio-preview-12-2025'],
+  openai: []
+}
+
+// The model the person picked, or undefined to use the default.
+export function chosenModel(provider: RealtimeProviderId, model: string | undefined): string | undefined {
+  const m = model?.trim()
+  return m && m !== REALTIME_PROVIDER_DEFAULTS[provider].defaultModel && !PAST_DEFAULT_MODELS[provider].includes(m) ? m : undefined
 }
 
 export const VOICE_CONTEXT_PRESET_DEFAULTS: Record<VoiceContextPreset, Omit<ResolvedVoiceContext, 'preset'>> = {

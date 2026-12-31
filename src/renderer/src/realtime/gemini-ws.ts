@@ -62,6 +62,16 @@ interface GeminiServerMessage {
   }
 }
 
+// Why a call didn't open, as the person can act on it. A model that doesn't exist or isn't open to this key is
+// refused at setup with Google's words ("models/x is not found for API version v1alpha, or is not supported
+// for bidiGenerateContent"): said plainly, with the field that changes it, and Google's words after.
+export function setupError(reason: string, model: string): string {
+  if (!reason) return L('ui.voiceConversation.connectionClosed')
+  if (/\bmodels?\b/i.test(reason) && /not found|not supported|unsupported|permission|access|denied/i.test(reason))
+    return L('ui.voiceConversation.modelUnavailable', { model: model.replace(/^models\//, ''), detail: reason })
+  return reason
+}
+
 export class GeminiWebSocketTransport implements RealtimeTransport {
   private ws: WebSocket | null = null
   private stream: MediaStream | null = null
@@ -180,7 +190,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
       ws.onerror = () => {
         if (!settled) {
-          fail(L('ui.voiceConversation.connectionFailed'))
+          // The close right after says why (a model refused): it goes first when there is one.
+          setTimeout(() => fail(L('ui.voiceConversation.connectionFailed')), 50)
         } else if (!this.closed) {
           this.onEvent?.({ type: 'error', message: L('ui.voiceConversation.connectionLost'), fatal: true })
           this.disconnect('error')
@@ -189,7 +200,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
       ws.onclose = (ev) => {
         if (!settled) {
-          fail(ev.reason || L('ui.voiceConversation.connectionClosed'))
+          fail(setupError(ev.reason, grant.model))
           return
         }
         if (!this.closed) {

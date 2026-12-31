@@ -5,6 +5,7 @@ import {
   REALTIME_PROVIDERS,
   REALTIME_PROVIDER_DEFAULTS,
   VOICE_CONTEXT_PRESETS,
+  chosenModel,
   resolveIdleTimeoutSec,
   type RealtimeConfigView,
   type RealtimeProviderId,
@@ -55,6 +56,14 @@ export function sanitizeProviderSettings(raw?: VoiceProviderSettings): VoiceProv
   return out
 }
 
+// A provider's settings as the screen shows them. The model only when picked: shown as the field's value, the
+// default was saved back as a choice and stayed when the default changed.
+const shown = (provider: RealtimeProviderId, raw: VoiceProviderSettings | undefined): VoiceProviderSettings => {
+  const { model, ...rest } = sanitizeProviderSettings(raw)
+  const picked = chosenModel(provider, model)
+  return { contextPreset: REALTIME_PROVIDER_DEFAULTS[provider].defaultPreset, ...rest, ...(picked ? { model: picked } : {}) }
+}
+
 export function buildRealtimeConfigView(
   settings: RealtimeSettings | undefined,
   keys: Record<RealtimeProviderId, boolean>,
@@ -63,16 +72,8 @@ export function buildRealtimeConfigView(
   const provider: RealtimeProviderId =
     settings?.provider && isRealtimeProvider(settings.provider) ? settings.provider : DEFAULT_REALTIME_PROVIDER
   const providers = {
-    gemini: {
-      model: REALTIME_PROVIDER_DEFAULTS.gemini.defaultModel,
-      contextPreset: REALTIME_PROVIDER_DEFAULTS.gemini.defaultPreset,
-      ...sanitizeProviderSettings(settings?.providers?.gemini)
-    },
-    openai: {
-      model: REALTIME_PROVIDER_DEFAULTS.openai.defaultModel,
-      contextPreset: REALTIME_PROVIDER_DEFAULTS.openai.defaultPreset,
-      ...sanitizeProviderSettings(settings?.providers?.openai)
-    }
+    gemini: shown('gemini', settings?.providers?.gemini),
+    openai: shown('openai', settings?.providers?.openai)
   }
   return {
     enabled: !!settings?.enabled,

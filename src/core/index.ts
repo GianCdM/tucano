@@ -7,7 +7,7 @@ import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from '.
 import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
 import { mentioned } from './context'
 import { agentActivity } from './agent-activity'
-import { DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult } from '../shared/realtime'
+import { chosenModel, DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult, type VoiceProviderSettings } from '../shared/realtime'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -4482,10 +4482,10 @@ const api: Handlers = {
 
     const nextProviders = { ...(current.providers ?? {}) }
     if (providerSettings) {
-      nextProviders[nextProvider] = {
-        ...(nextProviders[nextProvider] ?? {}),
-        ...sanitizeProviderSettings(providerSettings)
-      }
+      const merged: VoiceProviderSettings = { ...(nextProviders[nextProvider] ?? {}), ...sanitizeProviderSettings(providerSettings) }
+      // An emptied field goes back to the default: sanitizing drops the empty value, and the merge kept the old one.
+      for (const k of ['model', 'voice'] as const) if (typeof providerSettings[k] === 'string' && !providerSettings[k].trim()) delete merged[k]
+      nextProviders[nextProvider] = merged
     }
 
     const next: RealtimeSettings = {
@@ -4645,7 +4645,7 @@ const api: Handlers = {
       agentDetail: resolvedCtx.agentDetail
     })
 
-    const model = pSettings?.model?.trim() || REALTIME_PROVIDER_DEFAULTS[providerId].defaultModel
+    const model = chosenModel(providerId, pSettings?.model) ?? REALTIME_PROVIDER_DEFAULTS[providerId].defaultModel
     const session = await provider.mintSession({
       apiKey,
       model,
