@@ -4,7 +4,7 @@
 import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
-import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
+import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, endVoiceConversationTool, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
 import { mentioned } from './context'
 import { agentActivity } from './agent-activity'
 import { basicRealtimeOptions, chosenModel, DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult, type VoiceProviderSettings } from '../shared/realtime'
@@ -4545,7 +4545,7 @@ const api: Handlers = {
     return impl.listOptions(apiKey, settings().language === 'en' ? 'en-US' : 'pt-BR')
   },
 
-  realtimeStart: async ({ conversationId } = {}, ctx) => {
+  realtimeStart: async ({ conversationId, preview } = {}, ctx) => {
     const s = settings()
     const cfg = s.realtime ?? {}
     const useTuca = cfg.useTuca === true
@@ -4554,6 +4554,25 @@ const api: Handlers = {
     const provider = getRealtimeProvider(providerId)
     const apiKey = await secrets.get(realtimeSecret(providerId))
     if (!apiKey) throw new Error(L('core.realtime.apiKeyMissing'))
+
+    const pSettings = cfg.providers?.[providerId]
+    const resolvedCtx = resolveVoiceContext(providerId, pSettings)
+    const options = {
+      apiKey,
+      model: chosenModel(providerId, pSettings?.model) ?? REALTIME_PROVIDER_DEFAULTS[providerId].defaultModel,
+      ...(pSettings?.voice?.trim() ? { voice: pSettings.voice.trim() } : {}),
+      idleTimeoutSec: resolveIdleTimeoutSec(cfg.idleTimeoutSec),
+      compressionTokens: resolvedCtx.compressionTokens,
+      ...(/^[a-z]{2}$/.test(s.language ?? '') ? { language: s.language } : {})
+    }
+    // Settings previews have no workspace context or registered call to which a transcript could be written.
+    if (preview) return provider.mintSession({
+      ...options,
+      conversationId: '',
+      systemPrompt: L('core.realtime.previewPrompt'),
+      recentTurns: [],
+      tools: [endVoiceConversationTool()]
+    })
 
     let convId = conversationId
     let isDedicated = false
@@ -4588,8 +4607,6 @@ const api: Handlers = {
       }
     }
 
-    const pSettings = cfg.providers?.[providerId]
-    const resolvedCtx = resolveVoiceContext(providerId, pSettings)
     const visibleAgents = agentsFor(db, ctx.person, db.agents())
     const conv = db.conversation(convId)
     // When opened inside a channel or DM, scope the primary context and agent list to that place
@@ -4693,19 +4710,13 @@ const api: Handlers = {
       agentDetail: resolvedCtx.agentDetail
     })
 
-    const model = chosenModel(providerId, pSettings?.model) ?? REALTIME_PROVIDER_DEFAULTS[providerId].defaultModel
     const session = await provider.mintSession({
-      apiKey,
-      model,
-      ...(pSettings?.voice?.trim() ? { voice: pSettings.voice.trim() } : {}),
-      idleTimeoutSec: resolveIdleTimeoutSec(cfg.idleTimeoutSec),
+      ...options,
       conversationId: convId,
       systemPrompt: built.systemPrompt,
       vocabulary,
       recentTurns: built.recentTurns,
-      tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema, useTuca),
-      compressionTokens: resolvedCtx.compressionTokens,
-      ...(/^[a-z]{2}$/.test(s.language ?? '') ? { language: s.language } : {})
+      tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema, useTuca)
     })
     const sessionId = randomUUID()
     for (const [id, call] of voiceCalls) if (now - call.touchedAt >= VOICE_CALL_EXPIRY_MS) voiceCalls.delete(id)

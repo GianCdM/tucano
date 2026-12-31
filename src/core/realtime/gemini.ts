@@ -1,7 +1,7 @@
 // Gemini Live ephemeral token provider.
 // Mints a single-use short-lived token via REST so the master API key never reaches the browser.
 import { L } from '../../shared/lang'
-import { basicRealtimeOptions, REALTIME_PROVIDER_DEFAULTS, type RealtimeOptions, type RealtimeSessionGrant, type VoiceOption } from '../../shared/realtime'
+import { basicRealtimeOptions, PAST_DEFAULT_MODELS, REALTIME_PROVIDER_DEFAULTS, VOICE_MODELS, type RealtimeOptions, type RealtimeSessionGrant, type VoiceOption } from '../../shared/realtime'
 import type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com'
@@ -52,15 +52,38 @@ export function geminiSchema(v: unknown): unknown {
 
 const LIST_TIMEOUT_MS = 8_000
 
-// Whether Google takes this key: one model asked for, nothing listed from it. Its model list can't check the
-// settings' models: gemini-live-1 opens calls and isn't in it. true: refused; false: taken; undefined: unknown.
-async function keyRefused(apiKey: string, fetchImpl: FetchLike): Promise<boolean | undefined> {
-  const res = await fetchImpl(`${GEMINI_API_BASE}/v1beta/models?pageSize=1`, { headers: { 'x-goog-api-key': apiKey }, signal: AbortSignal.timeout(LIST_TIMEOUT_MS) })
-  if (res.ok) return false
-  const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; details?: { reason?: string }[] } }
-  // A bad key is a 400 that says so (reason API_KEY_INVALID); a key without the API, a 401 or a 403.
-  const bad = res.status === 401 || res.status === 403 || (res.status === 400 && (data.error?.details?.some((d) => d.reason === 'API_KEY_INVALID') || /api key/i.test(data.error?.message ?? '')))
-  return bad ? true : undefined
+function isLiveConversationModel(id: string, methods: string[] | undefined): boolean {
+  return !PAST_DEFAULT_MODELS.gemini.includes(id) && id.startsWith('gemini-') && /(?:^|-)(?:live|native-audio)(?:-|$)/.test(id) &&
+    !/(?:^|-)(?:asr|transcrib[a-z]*|translat[a-z]*|tts)(?:-|$)/.test(id) &&
+    !!methods?.some((method) => method.toLowerCase() === 'bidigeneratecontent')
+}
+
+async function liveModels(apiKey: string, fetchImpl: FetchLike): Promise<{ ids: string[]; refused?: boolean }> {
+  const ids = new Set<string>()
+  const signal = AbortSignal.timeout(LIST_TIMEOUT_MS)
+  const pages = new Set<string>()
+  let page: string | undefined
+  do {
+    const url = new URL(GEMINI_API_BASE + '/v1beta/models?pageSize=1000')
+    if (page) url.searchParams.set('pageToken', page)
+    const res = await fetchImpl(String(url), { headers: { 'x-goog-api-key': apiKey }, signal })
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; details?: { reason?: string }[] } }
+      // Invalid keys may be reported as a 400 instead of a 401 or 403.
+      const refused = res.status === 401 || res.status === 403 || (res.status === 400 &&
+        (data.error?.details?.some((d) => d.reason === 'API_KEY_INVALID') || /api key/i.test(data.error?.message ?? '')))
+      return { ids: [], refused }
+    }
+    const data = (await res.json()) as { models?: { name?: string; supportedGenerationMethods?: string[] }[]; nextPageToken?: string }
+    for (const model of data.models ?? []) {
+      const id = model.name?.replace(/^models\//, '')
+      if (id && isLiveConversationModel(id, model.supportedGenerationMethods)) ids.add(id)
+    }
+    page = data.nextPageToken
+    if (!page || pages.has(page)) break
+    pages.add(page)
+  } while (true)
+  return { ids: [...ids].sort() }
 }
 
 // The provider's ready-made voices for the call's language, with how each sounds and its gender when told.
@@ -84,11 +107,14 @@ export const geminiProvider: RealtimeProvider = {
 
   async listOptions(apiKey: string, language: string, fetchImpl: FetchLike = fetch): Promise<RealtimeOptions> {
     const basic = basicRealtimeOptions('gemini')
-    const [refused, voices] = await Promise.allSettled([keyRefused(apiKey, fetchImpl), liveVoices(apiKey, language, fetchImpl)])
-    for (const r of [refused, voices]) if (r.status === 'rejected') console.warn('[realtime] gemini options', r.reason instanceof Error ? r.reason.message : r.reason)
-    if (refused.status === 'fulfilled' && refused.value) return { ...basic, error: L('core.realtime.geminiKeyInvalid') }
+    const [catalog, voices] = await Promise.allSettled([liveModels(apiKey, fetchImpl), liveVoices(apiKey, language, fetchImpl)])
+    for (const r of [catalog, voices]) if (r.status === 'rejected') console.warn('[realtime] gemini options', r.reason instanceof Error ? r.reason.message : r.reason)
+    if (catalog.status === 'fulfilled' && catalog.value.refused) return { ...basic, error: L('core.realtime.geminiKeyInvalid') }
+    const found = catalog.status === 'fulfilled' ? catalog.value.ids : []
+    // The catalog can omit a model that opens calls, such as gemini-live-1.
+    const models = [...new Set([...VOICE_MODELS.gemini, ...found])].map((id) => ({ id }))
     const heard = voices.status === 'fulfilled' && voices.value.length ? voices.value : undefined
-    return { ...basic, voices: heard ?? basic.voices, listed: { models: false, voices: !!heard } }
+    return { models, voices: heard ?? basic.voices, listed: { models: !!found.length, voices: !!heard } }
   },
 
   async mintSession(input: MintSessionInput, fetchImpl: FetchLike = fetch): Promise<RealtimeSessionGrant> {

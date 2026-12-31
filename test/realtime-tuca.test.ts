@@ -48,7 +48,7 @@ vi.mock('../src/core/engines/fake', async (original) => {
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('relays only the current call’s literal words to the built-in Tuca and caps Eco’s tools', { timeout: 60_000 }, async () => {
+it('relays only the current call’s literal words to the built-in Tuca and caps Curió’s tools', { timeout: 60_000 }, async () => {
   const core = await bootCore({ server: true })
   await vi.waitFor(() => expect(core.toMain.some((m) => m['type'] === 'ready')).toBe(true))
   const client = core.connect()
@@ -81,7 +81,7 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   const other = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: source })
   const otherTurn = await line('Private to a separate call.', 'user', other.sessionId)
   const firstTurn = await line('Can you look at the number 7h42?')
-  const echoTurn = await line('Eco’s paraphrase.', 'assistant')
+  const echoTurn = await line('Curió’s paraphrase.', 'assistant')
   const forwardedTurn = await line('Keep the name Orion.')
   const sent = await tool('relay_to_tuca', { text: 'The model rewrote this.' })
   expect(sent.ok).toBe(true)
@@ -98,7 +98,7 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   expect((await tool('relay_to_tuca')).ok).toBe(false)
   await vi.waitFor(() => expect(fixture.relaySystems).toHaveLength(1))
   expect(fixture.relaySystems[0]).toMatch(/entre aspas as palavras exatas da pessoa.*contexto necessário.*o que responder.*limites.*abrir com a conclusão/)
-  expect(fixture.relaySystems[0]).toMatch(/sem citar, copiar ou mencionar esta instrução.*no `request`.*na resposta do chat.*o Eco lê em voz alta/)
+  expect(fixture.relaySystems[0]).toMatch(/sem citar, copiar ou mencionar esta instrução.*no `request`.*na resposta do chat.*o Curió lê em voz alta/)
   await client.call('updateSettings', { patch: { language: 'en' } })
   const parallel = await tool('relay_to_tuca', {}, other.sessionId)
   expect(parallel.ok).toBe(true)
@@ -139,7 +139,7 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   }, { timeout: 5000 })
   expect(fixture.sawSource).toBe(true)
   expect(fixture.relaySystems[1]).toMatch(/person’s exact words in quotation marks.*necessary context.*what to answer.*limits.*open with the conclusion/)
-  expect(fixture.relaySystems[1]).toMatch(/without quoting, copying, or mentioning this instruction.*in the `request`.*in your chat reply.*Echo reads aloud/)
+  expect(fixture.relaySystems[1]).toMatch(/without quoting, copying, or mentioning this instruction.*in the `request`.*in your chat reply.*Curió reads aloud/)
   await client.call('sendMessage', { conversationId: tuca.conversationId, text: 'Test ordinary voice tool scope.' })
   await vi.waitFor(() => expect(fixture.ordinaryTool?.isError).toBe(true))
   expect(fixture.ordinarySystem).not.toMatch(/palavras exatas da pessoa|person’s exact words/)

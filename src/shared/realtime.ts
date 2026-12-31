@@ -42,8 +42,7 @@ export const MIN_IDLE_TIMEOUT_SEC = 15
 export const MAX_IDLE_TIMEOUT_SEC = 600
 export const REALTIME_CONVERSATION_NAME = 'voice-conversation'
 
-// The models the settings offer, per provider: the ones that work for the call here, the recommended first.
-// Anything else is typed under "Other model…". The one place to update when a provider ships a new one.
+// Models used before the provider catalog loads or when it has no compatible entries. The default comes first.
 export const VOICE_MODELS: Record<RealtimeProviderId, readonly [string, ...string[]]> = {
   gemini: ['gemini-4-live', 'gemini-live-1'],
   // The cheapest of the current generation first; compact, as every turn is billed on the context.
@@ -80,7 +79,7 @@ export function chosenModel(provider: RealtimeProviderId, model: string | undefi
 }
 
 // What the settings offer to pick for a provider: the models above and its voices.
-// `listed.models`: whether the key's own model list was read to check them; `listed.voices`: whether the voices
+// `listed.models`: whether the catalog had compatible models; `listed.voices`: whether the voices
 // came from the provider with the person's key, or are the basic ones below.
 export interface VoiceModelOption {
   id: string
@@ -122,11 +121,6 @@ export const OPENAI_DEFAULT_VOICE = 'marin'
 // The options before (or without) asking the provider: the models unchecked, the basic voices.
 export function basicRealtimeOptions(provider: RealtimeProviderId): RealtimeOptions {
   return { models: VOICE_MODELS[provider].map((id) => ({ id })), voices: BASIC_VOICES[provider], listed: { models: false, voices: false } }
-}
-
-// The models checked against the ids the key lists: the same models, each one it lacks marked.
-export function checkedVoiceModels(provider: RealtimeProviderId, keyLists: readonly string[]): VoiceModelOption[] {
-  return VOICE_MODELS[provider].map((id) => (keyLists.includes(id) ? { id } : { id, unavailable: true }))
 }
 
 export const VOICE_CONTEXT_PRESET_DEFAULTS: Record<VoiceContextPreset, Omit<ResolvedVoiceContext, 'preset'>> = {

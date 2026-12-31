@@ -54,13 +54,17 @@ export function buildRealtimeTools(mcpSchema: (name: string) => Record<string, u
         properties: { agent: { type: 'string', description: L('core.realtime.tool.agentActivity.agent') } }
       }
     },
-    {
-      name: 'end_conversation',
-      description: L('core.realtime.tool.endConversation.description'),
-      parameters: {
-        type: 'object',
-        properties: { reason: { type: 'string', description: L('core.realtime.tool.endConversation.reason') } }
-      }
-    }
+    endVoiceConversationTool()
   ]
+}
+
+export function endVoiceConversationTool(): RealtimeToolDecl {
+  return {
+    name: 'end_conversation',
+    description: L('core.realtime.tool.endConversation.description'),
+    parameters: {
+      type: 'object',
+      properties: { reason: { type: 'string', description: L('core.realtime.tool.endConversation.reason') } }
+    }
+  }
 }

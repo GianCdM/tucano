@@ -113,6 +113,11 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     })
+    // A user may end the call while the browser is asking for microphone access.
+    if (this.closed) {
+      stream.getTracks().forEach((track) => track.stop())
+      return
+    }
     this.stream = stream
     // For the levels the orb shows and for the tones; started now, from the person's click.
     const ctx = this.deps.audioContext()

@@ -95,7 +95,7 @@ describe('realtime voice helpers', () => {
     expect(tiny[0]!.text).toBe('latest question')
   })
 
-  // A call opened in an engineer's DM replayed the bug list typed to him as the person's turn, and Eco
+  // A call opened in an engineer's DM replayed the bug list typed to him as the person's turn, and Curió
   // said it would analyze and fix them. Only call lines are turns; what was typed there is context that
   // says who wrote it and to whom.
   it('keeps messages typed to an agent out of the call turns, as context saying whom they were for', () => {
@@ -119,14 +119,14 @@ describe('realtime voice helpers', () => {
   it('keeps spoken names outside the conversation roster even with no history', () => {
     const built = buildRealtimeContext({
       agents: [makeAgent({ id: 'nova', name: 'Nova', handle: 'nova' })],
-      vocabulary: ['Tucano', 'Eco', 'Orion', '@orion', '#infra'],
+      vocabulary: ['Tucano', 'Curió', 'Orion', '@orion', '#infra'],
       messages: [],
       language: 'pt',
       recentTurns: 0,
       maxHistoryChars: 4000,
       agentDetail: 'compact'
     })
-    expect(built.systemPrompt).toContain('Tucano, Eco, Orion, @orion, #infra')
+    expect(built.systemPrompt).toContain('Tucano, Curió, Orion, @orion, #infra')
     expect(built.systemPrompt).not.toContain('@orion (Orion):')
   })
 
@@ -224,23 +224,27 @@ describe('realtime voice helpers', () => {
     expect(none.systemPrompt).not.toContain('Not working on anything now')
   })
 
-  it("offers the short model list whatever the key lists, checks the key, and reads the language's voices", async () => {
+  it("discovers conversational Live models across pages and retains the unlisted Gemini option", async () => {
     setLang('pt')
     const asked: string[] = []
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const s = String(url)
       asked.push(s)
       expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('k')
-      // The key's list has a transcription model and lacks gemini-live-1, which opens calls: it builds nothing.
-      if (s.includes('/models')) return new Response(JSON.stringify({ models: [{ name: 'models/gemini-live-transcribe-1', supportedGenerationMethods: ['bidiGenerateContent'] }], nextPageToken: 'p2' }))
+      if (s.includes('/models')) {
+        const model = (name: string, method = 'bidiGenerateContent') => ({ name: 'models/' + name, supportedGenerationMethods: [method] })
+        return new Response(JSON.stringify(s.includes('pageToken=p2')
+          ? { models: [model('gemini-4-live'), model('gemini-3-flash-native-audio'), model('gemini-4-live-next')] }
+          : { models: [model('gemini-live-transcribe-1'), model('gemini-3-flash'), model('gemini-4-live-fake', 'generateContent'), model('gemini-2.5-flash-native-audio-preview-12-2025')], nextPageToken: 'p2' }))
+      }
       return new Response(JSON.stringify({ voices: [{ id: 'v1', displayName: 'Ana', description: 'Calm narrator', gender: 'female' }, { id: 'v2' }] }))
     })
     const o = await geminiProvider.listOptions('k', 'pt-BR', fetchMock)
-    expect(o.models).toEqual([{ id: 'gemini-4-live' }, { id: 'gemini-live-1' }])
+    expect(o.models).toEqual([{ id: 'gemini-4-live' }, { id: 'gemini-live-1' }, { id: 'gemini-3-flash-native-audio' }, { id: 'gemini-4-live-next' }])
     expect(o.voices).toEqual([{ id: 'v1', name: 'Ana', style: 'Calm narrator', gender: 'female' }, { id: 'v2', name: 'v2' }])
-    expect(o.listed).toEqual({ models: false, voices: true })
+    expect(o.listed).toEqual({ models: true, voices: true })
     expect(o.error).toBeUndefined()
-    expect(asked.filter((u) => u.includes('/models'))).toEqual(['https://generativelanguage.googleapis.com/v1beta/models?pageSize=1'])
+    expect(asked.filter((u) => u.includes('/models'))).toHaveLength(2)
     expect(asked.find((u) => u.includes('/voices'))).toContain('type=prebuilt&languageCode=pt-BR')
 
     // A key Google refuses is said where the key is; the short list stays.
@@ -352,6 +356,14 @@ describe('realtime RPC integration in core', () => {
       )
     )
 
+    // The Settings microphone test has its own session and cannot read or create chat messages.
+    const preview = await client.call<RealtimeSessionGrant>('realtimeStart', { preview: true })
+    expect(preview.conversationId).toBe('')
+    expect(preview.recentTurns).toEqual([])
+    expect(preview.sessionId).toBeUndefined()
+    expect(preview.tools.map((t) => t.name)).toEqual(['end_conversation'])
+    expect((await client.call<Snapshot>('snapshot')).conversations).toEqual(snap.conversations)
+
     const grant = await client.call<RealtimeSessionGrant>('realtimeStart', {})
     expect(grant.provider).toBe('gemini')
     expect(grant.transport).toBe('websocket')
@@ -422,7 +434,7 @@ describe('realtime RPC integration in core', () => {
     expect(savedUser?.voiceSessionId).toBe('sess-1')
 
     const grantWithHistory = await client.call<RealtimeSessionGrant>('realtimeStart', {})
-    expect(grantWithHistory.systemPrompt).toMatch(/\b(Eco|Echo)\b/)
+    expect(grantWithHistory.systemPrompt).toContain('Você é Curió, a voz do Tucano.')
     expect(grantWithHistory.recentTurns.map((t) => `${t.role}:${t.text}`)).toEqual([
       'user:Oi, tudo bem?',
       'assistant:Tudo ótimo! Em que posso ajudar?'
@@ -495,7 +507,7 @@ describe('realtime RPC integration in core', () => {
     })
 
     // In a channel only a named agent answers (with more than one person the router stays out), so a
-    // request sent there without one was posted and answered by no one, while Eco said it was monitoring.
+    // request sent there without one was posted and answered by no one, while Curió said it was monitoring.
     type SendRes = { ok: boolean; error?: string; output?: { called?: string[] }; dispatched?: Array<{ conversationId: string; targetName: string; agentId?: string; agentName?: string; messageId: string }> }
     const noOne = await client.call<SendRes>('realtimeCallTool', {
       conversationId: grant.conversationId,
@@ -558,7 +570,7 @@ describe('realtime RPC integration in core', () => {
     expect(again.systemPrompt).toContain(`para ${helper!.name} em #time: "@${helper!.handle} Faz um teste aqui no canal" → respondeu:`)
     expect(again.openRequests?.some((r) => r.messageId === requestId)).toBe(false)
 
-    // Reading a channel shows thread replies, marked with what they answer: Eco said nobody had answered
+    // Reading a channel shows thread replies, marked with what they answer: Curió said nobody had answered
     // while the reply sat in the thread.
     await client.call('sendMessage', { conversationId: teamId, text: 'Resposta na thread', threadId: requestId })
     await vi.waitFor(async () => {

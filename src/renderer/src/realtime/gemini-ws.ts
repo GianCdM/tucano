@@ -121,6 +121,11 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     })
+    // A user may end the call while the browser is asking for microphone access.
+    if (this.closed) {
+      stream.getTracks().forEach((track) => track.stop())
+      return
+    }
     this.stream = stream
     // Bring the echo-cancelled output path up now, while the person talks, not on the first reply.
     this.ensureOutput()
