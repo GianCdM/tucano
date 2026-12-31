@@ -1,13 +1,13 @@
 // Live voice conversation UI: reactive audio orb, real-time streaming transcript,
 // transcript persistence, async agent tool dispatch, and composer toggle button.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
 import { L, locale } from '../../../shared/lang'
 import { DEFAULT_REALTIME_PROVIDER, type RealtimeDispatchedRun } from '../../../shared/realtime'
 import type { Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
 import { spanOf } from '../routine-runs'
-import { isMine, navigate, personName, realtimeCallTool, realtimeRecordTurn, realtimeStart, setTab, useStore } from '../store'
+import { isMine, navigate, personName, realtimeCallTool, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
+import { callControls, callPhase, clearCall, publishCall, startCall, useCall, type CallPhase, type CallView } from '../voice-call'
 import { canRecord } from '../voice'
 import { Icon } from './ui'
 
@@ -58,9 +58,53 @@ export function waitingNote(p: PendingAgentRun, started: boolean, now: number): 
     return { told: 'not_started', note: `[Agent update] ${who} has not picked up the request in ${p.targetName} yet. Tell the user right away that no one is working on it so far; do not say you are monitoring it.` }
   }
   if (started && p.told !== 'slow' && waited >= AGENT_SLOW_MS) {
-    return { told: 'slow', note: `[Agent update] ${who} is still working on the request in ${p.targetName}. Briefly tell the user it is taking a while and that you will tell them when it is done.` }
+    return { told: 'slow', note: `[Agent update] ${who} is still working on the request in ${p.targetName}. Briefly tell the user it is taking a while and that you will tell them when it is done; if they ask what it is doing, check with agent_activity.` }
   }
   return null
+}
+
+// One look at the requests a call waits on: what Eco is told now, and which are still waited on. Agents
+// answer a channel request in its thread, a DM one right below it; both are in the conversation's messages.
+// `notified` keeps the replies already told, so one is said once.
+export function checkPending(
+  pending: readonly PendingAgentRun[],
+  messages: Readonly<Record<string, readonly Message[] | undefined>>,
+  agentName: (id: string) => string | undefined,
+  now: number,
+  notified: Set<string>
+): { remaining: PendingAgentRun[]; notes: string[]; changed: boolean } {
+  const remaining: PendingAgentRun[] = []
+  const notes: string[] = []
+  let changed = false
+  for (const p of pending) {
+    const theirs = (messages[p.conversationId] ?? []).filter(
+      (m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && m.at >= p.dispatchedAt - 2000
+    )
+    const reply = theirs.find((m) => !notified.has(m.id) && (m.run ? m.run.status !== 'working' : m.text.trim().length > 0))
+    if (!reply) {
+      const due = waitingNote(p, theirs.length > 0, now)
+      if (due) {
+        changed = true
+        notes.push(due.note)
+        remaining.push({ ...p, told: due.told })
+      } else remaining.push(p)
+      continue
+    }
+    changed = true
+    notified.add(reply.id)
+    const who = (reply.author.kind === 'agent' && agentName(reply.author.id)) || p.agentName || p.targetName
+    const status = reply.run?.status ?? 'done'
+    if (status === 'waiting_approval') {
+      notes.push(`[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`)
+    } else if (status === 'waiting_input') {
+      notes.push(`[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`)
+    } else if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') {
+      notes.push(`[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`)
+    } else {
+      notes.push(`[Agent update] ${who} finished in ${p.targetName}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`)
+    }
+  }
+  return { remaining, notes, changed }
 }
 
 const formatClock = (seconds: number): string => {
@@ -74,14 +118,28 @@ const trimForVoice = (text: string, max = 380): string => {
   return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`
 }
 
-export function VoiceConversationModal({
-  conversationId,
-  onClose
-}: {
-  conversationId?: string
-  onClose: () => void
-}): ReactNode {
-  const conversations = useStore((s) => s.conversations)
+export interface RealtimeSession {
+  state: RealtimeState
+  reason?: string
+  error: string
+  muted: boolean
+  typing: boolean
+  levels: { input: number; output: number }
+  items: TranscriptItem[]
+  pendingRuns: PendingAgentRun[]
+  elapsedSec: number
+  sessionConvId?: string
+  sessionId: string
+  startSession: () => Promise<void>
+  hangUp: (reason?: string) => void
+  toggleMute: () => void
+  setTyping: (on: boolean) => void
+  sendText: (text: string) => void
+}
+
+// One live session with Eco: the transport, its transcript, the requests it waits on and the call's
+// clock. The settings test (a window) and the call bar (VoiceCallHost) both run on it.
+export function useRealtimeSession(conversationId: string | undefined): RealtimeSession {
   const agents = useStore((s) => s.agents)
   const messages = useStore((s) => s.messages)
 
@@ -89,11 +147,13 @@ export function VoiceConversationModal({
   const [reason, setReason] = useState<string | undefined>()
   const [error, setError] = useState('')
   const [muted, setMuted] = useState(false)
+  const [typing, setTypingState] = useState(false)
   const [levels, setLevels] = useState({ input: 0, output: 0 })
   const [items, setItems] = useState<TranscriptItem[]>([])
   const [pendingRuns, setPendingRuns] = useState<PendingAgentRun[]>([])
   const [elapsedSec, setElapsedSec] = useState(0)
   const [sessionConvId, setSessionConvId] = useState<string | undefined>(conversationId)
+  const [sessionId, setSessionId] = useState('')
 
   const transportRef = useRef<RealtimeTransport | null>(null)
   const activeConvIdRef = useRef<string | undefined>(conversationId)
@@ -103,18 +163,7 @@ export function VoiceConversationModal({
   const endingByAssistantRef = useRef(false)
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const nextIdRef = useRef(1)
-  const listRef = useRef<HTMLDivElement>(null)
-
-  const contextLabel = useMemo(() => {
-    if (!conversationId) return L('ui.voiceConversation.contextDedicated')
-    const conv = conversations.find((c) => c.id === conversationId)
-    if (!conv) return L('ui.voiceConversation.contextDedicated')
-    if (conv.kind === 'dm') {
-      const a = agents.find((x) => x.id === conv.name)
-      return a ? a.name : conv.label || conv.name
-    }
-    return `#${conv.name}`
-  }, [conversationId, conversations, agents])
+  const mutedRef = useRef(false)
 
   const clearEndTimer = useCallback(() => {
     if (endTimerRef.current) {
@@ -199,6 +248,7 @@ export function VoiceConversationModal({
     clearEndTimer()
     endingByAssistantRef.current = false
     sessionIdRef.current = newVoiceSessionId()
+    setSessionId(sessionIdRef.current)
     transportRef.current?.disconnect('restart')
     transportRef.current = null
     pendingRunsRef.current = []
@@ -207,10 +257,15 @@ export function VoiceConversationModal({
     setError('')
     setReason(undefined)
     setMuted(false)
+    mutedRef.current = false
+    setTypingState(false)
     setElapsedSec(0)
     setState('connecting')
     try {
       const grant = await realtimeStart(conversationId)
+      // Requests an earlier call sent that are still open: waited on here too, so their end is told.
+      pendingRunsRef.current = (grant.openRequests ?? []).map(({ at, ...run }) => ({ ...run, dispatchedAt: at }))
+      setPendingRuns(pendingRunsRef.current)
       activeConvIdRef.current = grant.conversationId
       setSessionConvId(grant.conversationId)
       const transport = createRealtimeTransport(grant)
@@ -241,66 +296,86 @@ export function VoiceConversationModal({
   // Watch store messages for async agent replies dispatched during this voice session.
   useEffect(() => {
     if (state === 'closed' || pendingRunsRef.current.length === 0) return
-    const remaining: PendingAgentRun[] = []
-    let changed = false
-
-    for (const pending of pendingRunsRef.current) {
-      const reply = (messages[pending.conversationId] ?? []).find(
-        (m) =>
-          m.conversationId === pending.conversationId &&
-          m.author.kind === 'agent' &&
-          (!pending.agentId || m.author.id === pending.agentId) &&
-          m.at >= pending.dispatchedAt - 2000 &&
-          !notifiedMsgsRef.current.has(m.id) &&
-          (m.run ? m.run.status !== 'working' : m.text.trim().length > 0)
-      )
-      if (!reply) {
-        const started = (messages[pending.conversationId] ?? []).some(
-          (m) => m.author.kind === 'agent' && (!pending.agentId || m.author.id === pending.agentId) && m.at >= pending.dispatchedAt - 2000
-        )
-        const due = waitingNote(pending, started, Date.now())
-        if (due) {
-          changed = true
-          transportRef.current?.injectNote(due.note)
-          remaining.push({ ...pending, told: due.told })
-        } else remaining.push(pending)
-        continue
-      }
-      changed = true
-      notifiedMsgsRef.current.add(reply.id)
-      const author = reply.author
-      const who = author.kind === 'agent' ? agents.find((a) => a.id === author.id)?.name || pending.targetName : pending.targetName
-      const status = reply.run?.status ?? 'done'
-      let note: string
-      if (status === 'waiting_approval') {
-        note = `[Agent update] ${who} is waiting for user approval in the app UI. Briefly let the user know they need to approve it in Tucano.`
-      } else if (status === 'waiting_input') {
-        note = `[Agent update] ${who} asked a question: ${trimForVoice(reply.text, 260)}. Briefly relay the question aloud so the user can answer.`
-      } else if (status === 'failed' || status === 'interrupted' || status === 'limit_reached') {
-        note = `[Agent update] ${who} ran into an error: ${trimForVoice(reply.run?.error || reply.text, 200)}. Briefly tell the user.`
-      } else {
-        note = `[Agent update] ${who} finished in ${pending.targetName}: ${trimForVoice(reply.text)}. Summarize the answer briefly in voice; the full reply is in the chat.`
-      }
-      transportRef.current?.injectNote(note)
-    }
-
-    if (changed) {
-      pendingRunsRef.current = remaining
-      setPendingRuns(remaining)
+    const step = checkPending(pendingRunsRef.current, messages, (id) => agents.find((a) => a.id === id)?.name, Date.now(), notifiedMsgsRef.current)
+    for (const note of step.notes) transportRef.current?.injectNote(note)
+    if (step.changed) {
+      pendingRunsRef.current = step.remaining
+      setPendingRuns(step.remaining)
     }
   }, [agents, messages, state, elapsedSec]) // elapsedSec: re-checks the waits every second of the call
+
+  const hangUp = useCallback(
+    (why = 'user') => {
+      clearEndTimer()
+      endingByAssistantRef.current = false
+      transportRef.current?.disconnect(why)
+    },
+    [clearEndTimer]
+  )
+
+  const toggleMute = useCallback((): void => {
+    const next = !mutedRef.current
+    mutedRef.current = next
+    setMuted(next)
+    transportRef.current?.setMuted(next)
+  }, [])
+
+  // While the person types, the mic is paused so Eco doesn't answer the keyboard; it opens again as it was.
+  const setTyping = useCallback((on: boolean): void => {
+    setTypingState(on)
+    transportRef.current?.setMuted(on || mutedRef.current)
+  }, [])
+
+  // A typed line goes to Eco as the person's turn and into the call's block like a spoken one.
+  const sendText = useCallback((text: string): void => {
+    const clean = text.trim()
+    if (!clean || !transportRef.current) return
+    transportRef.current.injectNote(clean)
+    setItems((prev) => [...prev, { id: nextIdRef.current++, role: 'user', text: clean, final: true }])
+    if (activeConvIdRef.current) void realtimeRecordTurn(activeConvIdRef.current, 'user', clean, sessionIdRef.current).catch(() => {})
+  }, [])
+
+  return { state, reason, error, muted, typing, levels, items, pendingRuns, elapsedSec, sessionConvId, sessionId, startSession, hangUp, toggleMute, setTyping, sendText }
+}
+
+// Where a call talks, as the person reads it: the agent's name in a DM, #name in a channel.
+function useContextLabel(conversationId: string | undefined): string {
+  const conversations = useStore((s) => s.conversations)
+  const agents = useStore((s) => s.agents)
+  return useMemo(() => {
+    if (!conversationId) return L('ui.voiceConversation.contextDedicated')
+    const conv = conversations.find((c) => c.id === conversationId)
+    if (!conv) return L('ui.voiceConversation.contextDedicated')
+    if (conv.kind === 'dm') {
+      const a = agents.find((x) => x.id === conv.name)
+      return a ? a.name : conv.label || conv.name
+    }
+    return `#${conv.name}`
+  }, [conversationId, conversations, agents])
+}
+
+export function VoiceConversationModal({
+  conversationId,
+  onClose
+}: {
+  conversationId?: string
+  onClose: () => void
+}): ReactNode {
+  const session = useRealtimeSession(conversationId)
+  const { state, reason, error, muted, levels, items, pendingRuns, elapsedSec, sessionConvId, startSession } = session
+  const contextLabel = useContextLabel(conversationId)
+  const listRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const el = listRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [items])
 
+  const { hangUp } = session
   const endCall = useCallback(() => {
-    clearEndTimer()
-    endingByAssistantRef.current = false
-    transportRef.current?.disconnect('user')
+    hangUp('user')
     onClose()
-  }, [clearEndTimer, onClose])
+  }, [hangUp, onClose])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -310,18 +385,13 @@ export function VoiceConversationModal({
     return () => window.removeEventListener('keydown', onKey)
   }, [endCall])
 
-  const toggleMute = (): void => {
-    const next = !muted
-    setMuted(next)
-    transportRef.current?.setMuted(next)
-  }
+  const toggleMute = session.toggleMute
 
   const openChat = (): void => {
     const target = sessionConvId
     endCall()
     if (target) navigate({ kind: 'conversation', id: target })
   }
-
   const activeLevel = state === 'speaking' ? levels.output : muted ? 0 : levels.input
   const orbScale = state === 'closed' ? 1 : 1 + Math.min(0.32, activeLevel * 0.34)
   const orbRing = state === 'closed' ? 1 : 1.12 + Math.min(0.42, activeLevel * 0.45)
@@ -481,41 +551,278 @@ export function VoiceConversationModal({
   )
 }
 
+// The composer's button that starts a call in this conversation. Hidden while a call is on anywhere:
+// its own composer is the call's bar then, the others show the strip back to it.
 export function VoiceConversationButton({ conversationId }: { conversationId?: string }): ReactNode {
   const enabled = useStore((s) => !!s.settings.realtime?.enabled)
   const provider = useStore((s) => s.settings.realtime?.provider ?? DEFAULT_REALTIME_PROVIDER)
   const hasKey = useStore((s) => !!s.settings.realtimeKeys?.[provider])
-  const [open, setOpen] = useState(false)
+  const inCall = useCall((c) => !!c)
 
-  if (!canRecord() || !enabled) return null
+  if (!canRecord() || !enabled || inCall || !conversationId) return null
 
   return (
+    <button
+      type="button"
+      className={`icon-btn voice-conv-btn ${hasKey ? '' : 'is-off'}`}
+      aria-label={L('ui.voiceConversation.talkByVoice')}
+      title={hasKey ? L('ui.voiceConversation.talkByVoice') : L('ui.voiceConversation.configureApiKeyFirst')}
+      onClick={() => {
+        if (!hasKey) {
+          setTab('settings', 'geral')
+          navigate({ kind: 'settings' })
+          return
+        }
+        startCall(conversationId)
+      }}
+    >
+      <Icon name="waveform" size={16} />
+    </button>
+  )
+}
+
+// Runs the call, once for the whole app, so it goes on while the person reads other conversations.
+export function VoiceCallHost(): ReactNode {
+  const call = useCall((c) => (c ? `${c.key} ${c.conversationId}` : ''))
+  if (!call) return null
+  const [key, conversationId] = call.split(' ') as [string, string]
+  return <VoiceCallSession key={key} callKey={Number(key)} conversationId={conversationId} />
+}
+
+function VoiceCallSession({ callKey, conversationId }: { callKey: number; conversationId: string }): ReactNode {
+  const s = useRealtimeSession(conversationId)
+  const agents = useStore((st) => st.agents)
+  const { state, reason, error, muted, typing, levels, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText } = s
+
+  useEffect(() => {
+    const level = state === 'speaking' ? levels.output : muted || typing ? 0 : levels.input
+    const waits = pendingRuns.map((p) => ({ name: (p.agentId && agents.find((a) => a.id === p.agentId)?.name) || p.agentName || p.targetName, since: p.dispatchedAt }))
+    publishCall(
+      callKey,
+      { state, ...(reason ? { reason } : {}), error, muted, typing, level, items, waits, elapsedSec, sessionId },
+      { end: () => (state === 'closed' ? clearCall() : hangUp('user')), toggleMute, setTyping, sendText }
+    )
+  }, [agents, callKey, elapsedSec, error, hangUp, items, levels, muted, pendingRuns, reason, sendText, sessionId, setTyping, state, toggleMute, typing])
+
+  // Over without a problem (hung up, Eco said goodbye, silence): the composer comes back, with a line
+  // saying how long it was. A failure stays on the bar, with what went wrong and a way to settings.
+  const elapsedRef = useRef(0)
+  elapsedRef.current = elapsedSec
+  useEffect(() => {
+    if (state !== 'closed' || error) return
+    const time = formatClock(elapsedRef.current)
+    toast(reason === 'idle' ? L('ui.voiceCall.endedBySilence', { time }) : L('ui.voiceCall.ended', { time }))
+    clearCall()
+  }, [error, reason, state])
+  return null
+}
+
+// Where the call's state is said in the bar: the pill, the quiet line over the mic (when no words are
+// heard) and the mic's caption.
+function phaseText(phase: CallPhase, view: CallView | undefined): { pill: string; live: string; caption: string } {
+  const name = L('ui.voiceConversation.assistant')
+  if (phase === 'connecting') return { pill: L('ui.voiceConversation.stateConnecting'), live: L('ui.voiceConversation.connectingHint'), caption: '' }
+  if (phase === 'closed') return { pill: L('ui.voiceConversation.stateClosed'), live: '', caption: '' }
+  if (phase === 'speak') return { pill: L('ui.voiceCall.ecoSpeaking', { name }), live: L('ui.voiceCall.talkOverToInterrupt'), caption: L('ui.voiceCall.hearingYouToo') }
+  if (phase === 'think') return { pill: L('ui.voiceCall.thinking'), live: L('ui.voiceCall.thinkingLive', { name }), caption: L('ui.voiceCall.canInterrupt') }
+  if (phase === 'type') return { pill: L('ui.voiceConversation.stateListening'), live: '', caption: L('ui.voiceCall.pausedWhileTyping') }
+  if (view?.muted) return { pill: L('ui.voiceConversation.stateMuted'), live: L('ui.voiceCall.unmuteToTalk'), caption: L('ui.voiceCall.micMuted') }
+  if (phase === 'wait') return { pill: L('ui.voiceCall.waiting'), live: '', caption: L('ui.voiceConversation.stateListening') }
+  return { pill: L('ui.voiceConversation.stateListening'), live: L('ui.voiceCall.goAhead', { name }), caption: L('ui.voiceCall.speakWhenever') }
+}
+
+// The composer of the call's conversation, as the call's controls: what is heard live over the mic,
+// silence and keyboard on the left, end on the right, and a glow rising from the bottom of the column.
+export function VoiceCallBar({ conversationId }: { conversationId: string }): ReactNode {
+  const view = useCall((c) => c?.view)
+  const where = useContextLabel(conversationId)
+  const [draft, setDraft] = useState('')
+  const field = useRef<HTMLInputElement>(null)
+  const phase = callPhase(view)
+  const text = phaseText(phase, view)
+  const eco = L('ui.voiceConversation.assistant')
+  const typing = phase === 'type'
+  const live = view?.items.at(-1)
+  const hearing = live && live.role === 'user' && !live.final ? live.text : ''
+  const wait = view?.waits[0]
+
+  useEffect(() => {
+    if (typing) field.current?.focus()
+  }, [typing])
+
+  const send = (): void => {
+    if (!draft.trim()) return
+    callControls()?.sendText(draft)
+    setDraft('')
+    callControls()?.setTyping(false)
+  }
+
+  if (view?.state === 'closed' && view.error) {
+    return (
+      <div className="voice-callbar is-closed" role="group" aria-label={L('ui.voiceConversation.title')}>
+        <p className="voice-callbar__error field__error">{view.error}</p>
+        <div className="voice-callbar__fail">
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => {
+              clearCall()
+              setTab('settings', 'geral')
+              navigate({ kind: 'settings' })
+            }}
+          >
+            {L('ui.voiceConversation.openSettings')}
+          </button>
+          <button type="button" className="btn btn--sm" onClick={() => clearCall()}>
+            {L('ui.voiceConversation.close')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const level = view?.level ?? 0
+  return (
     <>
+      <div className={`voice-glow is-${phase}`} style={{ '--level': level.toFixed(2) } as CSSProperties} aria-hidden />
+      <div className={`voice-callbar is-${phase}`} role="group" aria-label={L('ui.voiceConversation.title')}>
+        <div className="voice-callbar__status">
+          <span className="voice-callbar__pill">
+            <b aria-hidden />
+            {text.pill}
+          </span>
+          {view && view.state !== 'connecting' && <span className="voice-callbar__time">{formatClock(view.elapsedSec)}</span>}
+          <span className="voice-callbar__where">{where}</span>
+        </div>
+        {typing ? (
+          <form
+            className="voice-callbar__type"
+            onSubmit={(e) => {
+              e.preventDefault()
+              send()
+            }}
+          >
+            <input
+              ref={field}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') callControls()?.setTyping(false)
+              }}
+              placeholder={L('ui.voiceCall.typePlaceholder', { name: eco })}
+              aria-label={L('ui.voiceCall.typePlaceholder', { name: eco })}
+            />
+            <button type="submit" className="btn btn--primary btn--sm btn--icon" disabled={!draft.trim()} aria-label={L('ui.voiceCall.send')}>
+              <Icon name="send" size={14} />
+            </button>
+          </form>
+        ) : (
+          <div className={`voice-callbar__live ${hearing || (phase === 'wait' && wait) ? '' : 'is-muted'}`} aria-live="polite">
+            {phase === 'wait' && wait && !hearing ? (
+              <div>
+                <span className="voice-callbar__chip">
+                  {L('ui.voiceCall.waitingFor', { name: wait.name })}
+                  <small>{formatClock(Math.max(0, Math.floor((Date.now() - wait.since) / 1000)))}</small>
+                </span>
+                <span className="voice-callbar__sub">{L('ui.voiceCall.keepTalking', { name: eco })}</span>
+              </div>
+            ) : hearing ? (
+              <div>
+                {hearing}
+                <span className="voice-transcript__cursor" aria-hidden />
+              </div>
+            ) : (
+              <div>{text.live}</div>
+            )}
+          </div>
+        )}
+        <div className="voice-callbar__ctrls">
+          <div className="voice-callbar__left">
+            <button
+              type="button"
+              className={`voice-callbar__btn ${view?.muted ? 'is-on' : ''}`}
+              aria-pressed={!!view?.muted}
+              aria-label={view?.muted ? L('ui.voiceConversation.unmute') : L('ui.voiceConversation.mute')}
+              title={view?.muted ? L('ui.voiceConversation.unmute') : L('ui.voiceConversation.mute')}
+              disabled={!view || view.state === 'connecting'}
+              onClick={() => callControls()?.toggleMute()}
+            >
+              <Icon name="micOff" size={18} />
+            </button>
+            <button
+              type="button"
+              className={`voice-callbar__btn ${typing ? 'is-on' : ''}`}
+              aria-pressed={typing}
+              aria-label={L('ui.voiceCall.type')}
+              title={L('ui.voiceCall.type')}
+              disabled={!view || view.state === 'connecting'}
+              onClick={() => callControls()?.setTyping(!typing)}
+            >
+              <Icon name="keyboard" size={18} />
+            </button>
+          </div>
+          <div className="voice-callbar__mic-wrap">
+            <div className={`voice-callbar__mic is-${phase} ${view?.muted ? 'is-muted' : ''}`} aria-hidden>
+              <Icon name={view?.muted ? 'micOff' : 'mic'} size={26} />
+            </div>
+            {text.caption && <span className="voice-callbar__caption">{text.caption}</span>}
+          </div>
+          <div className="voice-callbar__right">
+            <button type="button" className="voice-callbar__btn voice-callbar__end" onClick={() => callControls()?.end()} aria-label={L('ui.voiceConversation.endVoiceCall')}>
+              <Icon name="x" size={18} />
+              <span>{L('ui.voiceCall.end')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  )
+}
+
+// Over the composer of any other conversation while the call goes on: where it is, and back, silence, end.
+export function VoiceCallDock({ conversationId }: { conversationId: string }): ReactNode {
+  const callIn = useCall((c) => c?.conversationId)
+  const muted = useCall((c) => !!c?.view?.muted)
+  const elapsed = useCall((c) => c?.view?.elapsedSec ?? 0)
+  const where = useContextLabel(callIn)
+  if (!callIn || callIn === conversationId) return null
+  return (
+    <div className="voice-dock" role="group" aria-label={L('ui.voiceCall.inCallWith', { name: L('ui.voiceConversation.assistant') })}>
+      <span className="voice-dock__dot" aria-hidden />
+      <span className="voice-dock__what">
+        <b>{L('ui.voiceCall.inCallWith', { name: L('ui.voiceConversation.assistant') })}</b> · {where} <small>{formatClock(elapsed)}</small>
+      </span>
+      <span className="voice-dock__space" />
+      <button type="button" className="voice-callbar__btn" onClick={() => navigate({ kind: 'conversation', id: callIn })}>
+        <Icon name="back" size={16} />
+        <span>{L('ui.voiceCall.back')}</span>
+      </button>
       <button
         type="button"
-        className={`icon-btn voice-conv-btn ${hasKey ? '' : 'is-off'} ${open ? 'is-active' : ''}`}
-        aria-label={open ? L('ui.voiceConversation.endVoiceCall') : L('ui.voiceConversation.talkByVoice')}
-        aria-pressed={open}
-        title={
-          open
-            ? L('ui.voiceConversation.endVoiceCall')
-            : hasKey
-              ? L('ui.voiceConversation.talkByVoice')
-              : L('ui.voiceConversation.configureApiKeyFirst')
-        }
-        onClick={() => {
-          if (!hasKey) {
-            setTab('settings', 'geral')
-            navigate({ kind: 'settings' })
-            return
-          }
-          setOpen((v) => !v)
-        }}
+        className={`voice-callbar__btn ${muted ? 'is-on' : ''}`}
+        aria-pressed={muted}
+        aria-label={muted ? L('ui.voiceConversation.unmute') : L('ui.voiceConversation.mute')}
+        title={muted ? L('ui.voiceConversation.unmute') : L('ui.voiceConversation.mute')}
+        onClick={() => callControls()?.toggleMute()}
       >
-        <Icon name="waveform" size={16} />
+        <Icon name="micOff" size={16} />
       </button>
-      {open && createPortal(<VoiceConversationModal conversationId={conversationId} onClose={() => setOpen(false)} />, document.body)}
-    </>
+      <button type="button" className="voice-callbar__btn voice-callbar__end" aria-label={L('ui.voiceConversation.endVoiceCall')} title={L('ui.voiceCall.end')} onClick={() => callControls()?.end()}>
+        <Icon name="x" size={16} />
+      </button>
+    </div>
+  )
+}
+
+// "in a call" on the sidebar row of the conversation the call belongs to.
+export function InCallMark({ conversationId }: { conversationId?: string }): ReactNode {
+  const here = useCall((c) => !!conversationId && c?.conversationId === conversationId)
+  if (!here) return null
+  return (
+    <span className="nav-item__call">
+      <b aria-hidden />
+      {L('ui.voiceCall.inCall')}
+    </span>
   )
 }
 
@@ -531,7 +838,9 @@ export function VoiceSessionBlock({
   messages: Message[]
   focus?: string
 }): ReactNode {
-  const [open, setOpen] = useState(() => !!focus)
+  // The block of the call going on now: marked live and open, so its lines show as they are said.
+  const live = useCall((c) => !!c?.view?.sessionId && c.view.sessionId === messages[0]?.voiceSessionId)
+  const [open, setOpen] = useState(() => !!focus || live)
   const storeState = useStore((s) => s)
   const firstId = messages[0]?.id ?? ''
   const span = spanOf(messages.map((m) => m.at))
@@ -541,8 +850,8 @@ export function VoiceSessionBlock({
       : L('ui.voiceConversation.sessionTurnsMany', { count: messages.length })
 
   useEffect(() => {
-    if (focus) setOpen(true)
-  }, [focus])
+    if (focus || live) setOpen(true)
+  }, [focus, live])
 
   const speakerOf = (m: Message): { name: string; isVoice: boolean } => {
     if (m.author.kind === 'voice') return { name: L('ui.voiceConversation.assistant'), isVoice: true }
@@ -556,7 +865,7 @@ export function VoiceSessionBlock({
   }
 
   return (
-    <div className={`voice-session ${open ? 'is-open' : ''}`} data-id={firstId}>
+    <div className={`voice-session ${open ? 'is-open' : ''} ${live ? 'is-live' : ''}`} data-id={firstId}>
       <button
         type="button"
         className="voice-session__head"
@@ -568,7 +877,8 @@ export function VoiceSessionBlock({
         </span>
         <span className="voice-session__title">{L('ui.voiceConversation.sessionTitle')}</span>
         <span className="voice-session__meta">
-          {span} · {countLabel}
+          {live && <span className="voice-session__live" aria-hidden />}
+          {live ? L('ui.voiceCall.live') : span} · {countLabel}
         </span>
         <span className="voice-session__chev" aria-hidden>
           <Icon name="down" size={14} />

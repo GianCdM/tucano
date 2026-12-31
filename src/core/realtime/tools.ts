@@ -63,6 +63,19 @@ export const buildRealtimeTools = (): RealtimeToolDecl[] => [
     }
   },
   {
+    name: 'agent_activity',
+    description: L('core.realtime.tool.agentActivity.description'),
+    parameters: {
+      type: 'object',
+      properties: {
+        agent: {
+          type: 'string',
+          description: L('core.realtime.tool.agentActivity.agent')
+        }
+      }
+    }
+  },
+  {
     name: 'answer_question',
     description: L('core.realtime.tool.answerQuestion.description'),
     parameters: {

@@ -4,8 +4,9 @@
 import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
-import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, getRealtimeProvider, isRealtimeProvider, realtimeSecret, sanitizeProviderSettings } from './realtime'
+import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
 import { mentioned } from './context'
+import { agentActivity } from './agent-activity'
 import { DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings } from '../shared/realtime'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
@@ -15,13 +16,13 @@ import { isLimited, localUrl, resolveLocal, type LocalReach } from './local-path
 import { basename, join, resolve, sep } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { MessagePortMain } from 'electron'
-import { L, inLang, isLang, lang, langOf, locale, setLang, type Lang } from '../shared/lang'
+import { L, LANGS, inLang, isLang, lang, langOf, locale, setLang, type Lang } from '../shared/lang'
 import { isPersonPicture } from '../shared/person-picture'
 import { validateWorkspacePicture } from '../shared/workspace-picture'
 import { errorFor, errorKind, UserError } from '../shared/errors'
 import type { Api, CoreEvent, Method, Params, Request, Wire } from '../shared/rpc'
 import { limitError, paramsError } from '../shared/rpc-shapes'
-import { ACCOUNT_ENGINES, ENGINE_IDS, CONNECT_ACCOUNT, accountsOn, claudeWindows, type CodexQuota, EXECUTION_DAYS, EXECUTION_MAX_DAYS, applyOrder, proposalsOf, type AgentChanges, type AgentDraft, type LentFolder, type Conversation, inChannel, pairName, type Proposal, type ProposalsResult, type UndoInfo, channelName, ENGINES, inQuietHours, modelInfo, personScope, rememberModels, scopePerson, usable, type Account, type Agent, type BrowserReply, type BrowserSession, type BrowserSessions, type Message, type Step, type EngineId, type EngineStatus, type Person, type NodeInfo, type Routine, routineCap, type Settings, type Task, type TracesView, isTeam, skillAgentsFor, lastFollower, lastFollowerError, MAX_TASK_TITLE, MAX_TASK_NOTES, type WikiChange, type WikiSource } from '../shared/types'
+import { ACCOUNT_ENGINES, ENGINE_IDS, CONNECT_ACCOUNT, accountsOn, claudeWindows, type CodexQuota, EXECUTION_DAYS, EXECUTION_MAX_DAYS, applyOrder, proposalsOf, type AgentChanges, type AgentDraft, asSaid, type LentFolder, type Conversation, inChannel, pairName, type Proposal, type ProposalsResult, type UndoInfo, channelName, ENGINES, inQuietHours, modelInfo, personScope, rememberModels, scopePerson, usable, type Account, type Agent, type BrowserReply, type BrowserSession, type BrowserSessions, type Message, type Step, type EngineId, type EngineStatus, type Person, type NodeInfo, type Routine, routineCap, type Settings, type Task, type TracesView, isTeam, skillAgentsFor, lastFollower, lastFollowerError, MAX_TASK_TITLE, MAX_TASK_NOTES, type WikiChange, type WikiSource } from '../shared/types'
 import { agentOwner, channelEditError, shareComputer as shareComputerFor, cleanName, dmOwner, hashSecret, Hub, MAX_NAME, mayEditChannel, nameLongError, nameTakenError, People, personHandles, routineDetail, stripInvisible, type Purged, type ServerView } from './people'
 import { restricted } from '../shared/access'
 import { mayDeleteMessage, mayEditMessage } from '../shared/message-rights'
@@ -872,6 +873,8 @@ const usageError = (area: 'turn' | 'action' | 'connector' | 'engine', e: unknown
 // A person did something, by the name of the call and nothing it carried; the same thing again within a minute (a
 // page that saves as it's typed) is one. A change of settings says which ones, never to what.
 const DID_EVERY_MS = 60_000
+// How far back a new voice call is told about the requests calls sent (realtimeStart).
+const VOICE_REQUESTS_MS = 3 * 3_600_000
 const lastDid = new Map<string, number>()
 function usageDid(person: Person, method: Method, params: unknown): void {
   try {
@@ -4576,7 +4579,39 @@ const api: Handlers = {
       }
     }
 
-    const history = db.messages().filter((m) => m.conversationId === convId)
+    const all = db.messages()
+    const history = all.filter((m) => m.conversationId === convId)
+    // The requests sent by voice lately, wherever they went, and how each stands now: a new call had only
+    // the spoken lines (replies in threads left out), so it went on saying it was waiting on answered ones.
+    // Those are the messages a call posted through send_message: the person's, marked via voice (in
+    // whichever language it was then), outside any spoken block.
+    const viaVoice = new Set(LANGS.map((l) => inLang(l, () => L('core.realtime.viaVoice'))))
+    const now = Date.now()
+    const requests: VoiceRequest[] = []
+    for (const m of all) {
+      if (m.author.kind !== 'person' || m.author.id !== ctx.person.id || m.voiceSessionId || !m.via || !viaVoice.has(m.via)) continue
+      if (m.at < now - VOICE_REQUESTS_MS) continue
+      const c = db.conversation(m.conversationId)
+      if (!c || c.archived || people.conversationError(ctx.person, c.id)) continue
+      const dmAgent = c.kind === 'dm' ? visibleAgents.find((a) => a.id === c.name) : undefined
+      const called = dmAgent ? [dmAgent] : mentioned(m.text, visibleAgents.filter((a) => c.members.includes(a.id)))
+      for (const a of called.length ? called : [undefined]) {
+        requests.push({
+          messageId: m.id,
+          conversationId: c.id,
+          targetName: dmAgent ? dmAgent.name : `#${c.name}`,
+          ...(a ? { agentId: a.id, agentName: a.name } : {}),
+          at: m.at,
+          text: m.text,
+          ...requestState(m, a?.id, all)
+        })
+      }
+    }
+    const recentRequests = requests.sort((a, b) => a.at - b.at).slice(-6)
+    // Still open: the call waits on these as on its own. One nobody took in a while is only reported.
+    const openRequests = recentRequests
+      .filter((r) => r.state === 'working' || (r.state === 'not_started' && now - r.at < 10 * 60_000))
+      .map(({ messageId, conversationId, targetName, agentId, agentName, at }) => ({ messageId, conversationId, targetName, ...(agentId ? { agentId } : {}), ...(agentName ? { agentName } : {}), at }))
     const built = buildRealtimeContext({
       agents: contextAgents,
       messages: history,
@@ -4585,13 +4620,25 @@ const api: Handlers = {
       personAbout: ctx.person.about,
       activePlace,
       inChannel,
+      requests: recentRequests,
+      describe: (m) => {
+        if (m.author.kind === 'agent') {
+          const id = m.author.id
+          return { from: db.agents().find((a) => a.id === id)?.name ?? 'Agent' }
+        }
+        const from = (m.author.kind === 'person' && db.person(m.author.id)?.name) || 'User'
+        if (conv?.kind === 'dm') return { from, to: visibleAgents.find((a) => a.id === conv.name)?.name ?? '' }
+        const named = mentioned(m.text, visibleAgents)
+        return { from, to: named.length ? named.map((a) => a.name).join(', ') : conv ? `#${conv.name}` : '' }
+      },
+      now,
       recentTurns: resolvedCtx.recentTurns,
       maxHistoryChars: resolvedCtx.maxHistoryChars,
       agentDetail: resolvedCtx.agentDetail
     })
 
     const model = pSettings?.model?.trim() || REALTIME_PROVIDER_DEFAULTS[providerId].defaultModel
-    return provider.mintSession({
+    const session = await provider.mintSession({
       apiKey,
       model,
       ...(pSettings?.voice?.trim() ? { voice: pSettings.voice.trim() } : {}),
@@ -4602,6 +4649,7 @@ const api: Handlers = {
       tools: buildRealtimeTools(),
       compressionTokens: resolvedCtx.compressionTokens
     })
+    return { ...session, openRequests }
   },
 
   realtimeRecordTurn: ({ conversationId, role, text, sessionId, at }, ctx) => {
@@ -4700,15 +4748,48 @@ const api: Handlers = {
         }
       }
 
+      if (name === 'agent_activity') {
+        // Asked when the person wants to know, never sent each turn: it would fill the call's context.
+        const ref = typeof args['agent'] === 'string' ? args['agent'].trim() : ''
+        const one = ref ? visibleAgents.find((a) => a.id === ref || norm(a.handle) === norm(ref) || norm(a.name) === norm(ref)) : undefined
+        if (ref && !one) return { ok: false, error: `No agent ${ref} that this person can see.` }
+        const now = Date.now()
+        const ago = (t: number): string => `${Math.max(0, Math.round((now - t) / 60_000))} min ago`
+        const seen = agentActivity(
+          {
+            agents: visibleAgents,
+            messages: db.messages(),
+            conversation: (id) => db.conversation(id, ctx.person.id),
+            message: (id) => db.message(id),
+            canSee: (id) => !people.conversationError(ctx.person, id)
+          },
+          one ? [one.id] : undefined
+        ).map((a) => ({
+          agent: `${a.name} (@${a.handle})`,
+          activity: a.items.map((i) => ({
+            state: i.state,
+            ...(i.request ? { request: i.request } : {}),
+            where: i.inThread ? `${i.place} (thread)` : i.place,
+            started: ago(i.startedAt),
+            ...(i.step ? { step: i.step } : {}),
+            ...(i.result ? { result: i.result } : {}),
+            ...(i.endedAt ? { ended: ago(i.endedAt) } : {})
+          }))
+        }))
+        if (one) return { ok: true, output: seen[0]!.activity.length ? seen[0] : { ...seen[0], note: 'Nothing seen for this agent: say you do not know.' } }
+        const busy = seen.filter((a) => a.activity.some((i) => i.state !== 'idle' && i.state !== 'failed'))
+        return { ok: true, output: { busy, not_working: seen.filter((a) => !busy.includes(a)).map((a) => a.agent) } }
+      }
+
       if (name === 'read_conversation') {
         const ref = typeof args['conversation'] === 'string' ? args['conversation'] : ''
         const target = resolveTarget(ref)
         if (!target) return { ok: false, error: `Conversation or agent not found: ${ref}` }
         const rawLimit = typeof args['limit'] === 'number' && Number.isFinite(args['limit']) ? args['limit'] : 10
         const limit = Math.max(1, Math.min(30, Math.round(rawLimit)))
-        const msgs = db
-          .messages()
-          .filter((m) => m.conversationId === target.conversationId && !m.threadId && m.text.trim())
+        // Thread replies too: in a channel that's where agents answer, and without them Eco said nobody
+        // had answered a reply sitting in the thread. In the order they were said, a reply when it ended.
+        const msgs = asSaid(db.messages().filter((m) => m.conversationId === target.conversationId && m.text.trim()))
           .slice(-limit)
           .map((m) => {
             // The id is read outside the find() callback: TS drops the kind narrowing inside closures.
@@ -4726,6 +4807,7 @@ const api: Handlers = {
               at: m.at,
               author,
               text: m.text.length > 600 ? `${m.text.slice(0, 599)}…` : m.text,
+              ...(m.threadId ? { reply_to: m.threadId } : {}),
               ...(m.run && m.run.status !== 'done' ? { status: m.run.status } : {})
             }
           })

@@ -14,7 +14,7 @@ import {
 import { geminiProvider } from './gemini'
 import type { RealtimeProvider } from './provider'
 
-export { buildRealtimeContext, selectRecentTurns } from './context'
+export { buildRealtimeContext, requestState, selectRecentTurns, type VoiceRequest } from './context'
 export { geminiProvider } from './gemini'
 export { buildRealtimeTools } from './tools'
 export type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'

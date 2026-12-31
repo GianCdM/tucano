@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildRealtimeContext, buildRealtimeTools, geminiProvider, selectRecentTurns } from '../src/core/realtime'
+import { buildRealtimeContext, buildRealtimeTools, geminiProvider, requestState, selectRecentTurns, type VoiceRequest } from '../src/core/realtime'
 import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeSessionGrant } from '../src/shared/realtime'
 import { setLang } from '../src/shared/lang'
 import type { Agent, Message, Settings } from '../src/shared/types'
@@ -59,10 +59,10 @@ describe('realtime voice helpers', () => {
 
   it('selects recent turns within turn and character limits', () => {
     const msgs: Message[] = [
-      makeMsg({ id: 'm1', text: 'first message', at: 100 }),
-      makeMsg({ id: 'm2', author: { kind: 'agent', id: 'a1' }, text: 'second reply', at: 200 }),
-      makeMsg({ id: 'm3', text: 'thread reply', threadId: 'm1', at: 250 }),
-      makeMsg({ id: 'm4', text: 'latest question', at: 300 })
+      makeMsg({ id: 'm1', text: 'first message', at: 100, voiceSessionId: 's1' }),
+      makeMsg({ id: 'm2', author: { kind: 'voice' }, text: 'second reply', at: 200, voiceSessionId: 's1' } as Partial<Message> & { id: string; text: string; at: number }),
+      makeMsg({ id: 'm3', text: 'thread reply', threadId: 'm1', at: 250, voiceSessionId: 's1' }),
+      makeMsg({ id: 'm4', text: 'latest question', at: 300, voiceSessionId: 's1' })
     ]
 
     const turns = selectRecentTurns(msgs, 2, 1000)
@@ -73,6 +73,27 @@ describe('realtime voice helpers', () => {
     const tiny = selectRecentTurns(msgs, 10, 20)
     expect(tiny).toHaveLength(1)
     expect(tiny[0]!.text).toBe('latest question')
+  })
+
+  // A call opened in an engineer's DM replayed the bug list typed to him as the person's turn, and Eco
+  // said it would analyze and fix them. Only call lines are turns; what was typed there is context that
+  // says who wrote it and to whom.
+  it('keeps messages typed to an agent out of the call turns, as context saying whom they were for', () => {
+    const msgs: Message[] = [
+      makeMsg({ id: 't1', conversationId: 'dm-edu', text: 'Me traga a causa de 1 a 3 e corrija no PR #1.', at: 1000 }),
+      makeMsg({ id: 't2', conversationId: 'dm-edu', author: { kind: 'agent', id: 'edu' }, text: 'Já estou nisso.', at: 2000 }),
+      makeMsg({ id: 'v1', conversationId: 'dm-edu', text: 'O que você está fazendo?', at: 3000, voiceSessionId: 's9' })
+    ]
+    const describe = (m: Message): { from: string; to?: string } => (m.author.kind === 'agent' ? { from: 'Edu' } : { from: 'Gian', to: 'Edu' })
+    const built = buildRealtimeContext({ agents: [], messages: msgs, language: 'pt', describe, now: 3000 + 5 * 60_000, recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' })
+    expect(built.recentTurns).toEqual([{ role: 'user', text: 'O que você está fazendo?', at: 3000 }])
+    expect(built.systemPrompt).toContain('nada aqui foi pedido a você')
+    expect(built.systemPrompt).toContain('- há 5 min, Gian → Edu: Me traga a causa de 1 a 3 e corrija no PR #1.')
+    expect(built.systemPrompt).toContain('- há 5 min, Edu: Já estou nisso.')
+    // Its role, said once: it talks, checks and delegates, and names who does the work.
+    expect(built.systemPrompt).toContain('Seu papel é conversar, consultar e delegar')
+    expect(built.systemPrompt).toContain('nunca "vou corrigir"')
+    expect(built.systemPrompt).toContain('consulte agent_activity')
   })
 
   it('builds minimal localized context and excludes archived or tuca agents', () => {
@@ -106,6 +127,41 @@ describe('realtime voice helpers', () => {
       agentDetail: 'full'
     })
     expect(enFull.systemPrompt).toContain('Uses Firecrawl')
+  })
+
+  // A new call had only the spoken lines, where an earlier one said "still monitoring", and no replies
+  // (they go in threads): it kept saying a request answered minutes before was still open.
+  it('tells a new call how each voice request really stands', () => {
+    const req = makeMsg({ id: 'r1', conversationId: 'geral', text: '@nina faz um resumo', at: 1000, via: 'voz' })
+    const nina = (over: Partial<Message> & { id: string; at: number }): Message =>
+      makeMsg({ conversationId: 'geral', author: { kind: 'agent', id: 'nina' }, text: '', ...over })
+    const done = nina({ id: 'x1', at: 1100, threadId: 'r1', text: 'Resumo: tudo certo.', run: { status: 'done' } as Message['run'] })
+    expect(requestState(req, 'nina', [req, done])).toEqual({ state: 'answered', reply: 'Resumo: tudo certo.' })
+    const working = nina({ id: 'x2', at: 1100, threadId: 'r1', run: { status: 'working' } as Message['run'] })
+    expect(requestState(req, 'nina', [req, working]).state).toBe('working')
+    // Something else she said isn't the reply to it.
+    const elsewhere = nina({ id: 'x3', at: 1200, text: 'Outra coisa', run: { status: 'done', replyTo: 'other' } as Message['run'] })
+    expect(requestState(req, 'nina', [req, elsewhere]).state).toBe('not_started')
+    // Out of a thread (a DM, a channel with one person), the run says which message it answers.
+    const dmReq = makeMsg({ id: 'r2', conversationId: 'dm-nina', text: 'Oi', at: 2000, via: 'voz' })
+    const dmReply = nina({ id: 'x4', conversationId: 'dm-nina', at: 2100, text: 'Oi!', run: { status: 'done', replyTo: 'r2' } as Message['run'] })
+    expect(requestState(dmReq, 'nina', [dmReq, dmReply]).state).toBe('answered')
+
+    const now = 10 * 60_000
+    const requests: VoiceRequest[] = [
+      { messageId: 'r1', conversationId: 'geral', targetName: '#geral', agentId: 'nina', agentName: 'Nina', at: now - 4 * 60_000, text: '@nina faz um resumo', state: 'answered', reply: 'Resumo: tudo certo.' },
+      { messageId: 'r3', conversationId: 'geral', targetName: '#geral', agentId: 'faro', agentName: 'Faro', at: now - 30_000, text: '@faro busca X', state: 'working' },
+      { messageId: 'r4', conversationId: 'geral', targetName: '#geral', at: now - 2 * 60 * 60_000, text: 'algo', state: 'not_started' }
+    ]
+    const pt = buildRealtimeContext({ agents: [], messages: [], language: 'pt', requests, now, recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' })
+    expect(pt.systemPrompt).toContain('situação real agora')
+    expect(pt.systemPrompt).toContain('- há 4 min, para Nina em #geral: "@nina faz um resumo" → respondeu: "Resumo: tudo certo."')
+    expect(pt.systemPrompt).toContain('- agora há pouco, para Faro em #geral: "@faro busca X" → trabalhando nisso')
+    expect(pt.systemPrompt).toContain('há 2 h, para #geral em #geral: "algo" → ninguém pegou este pedido')
+    const en = buildRealtimeContext({ agents: [], messages: [], language: 'en', requests, now, recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' })
+    expect(en.systemPrompt).toContain('- 4 min ago, to Nina in #geral: "@nina faz um resumo" → answered: "Resumo: tudo certo."')
+    // No requests, no section.
+    expect(buildRealtimeContext({ agents: [], messages: [], language: 'pt', recentTurns: 6, maxHistoryChars: 4000, agentDetail: 'compact' }).systemPrompt).not.toContain('situação real')
   })
 
   it('mints Gemini ephemeral token with v1alpha and falls back to v1beta on 404', async () => {
@@ -257,7 +313,8 @@ describe('realtime RPC integration in core', () => {
     await client.call('realtimeRecordTurn', {
       conversationId: channelId,
       role: 'user',
-      text: 'Contexto do canal pesquisa'
+      text: 'Contexto do canal pesquisa',
+      sessionId: 'sess-2'
     })
     const channelGrant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: channelId })
     expect(channelGrant.conversationId).toBe(channelId)
@@ -339,6 +396,29 @@ describe('realtime RPC integration in core', () => {
       expect(after.messages.find((m) => m.id === named.dispatched![0]!.messageId)?.text).toBe(`@${helper!.handle} Faz um teste aqui no canal`)
     })
 
+    // A new call is told the request was answered, with nothing left open: it only had the spoken lines
+    // before, and kept saying it was waiting on answered requests. (With one person the reply is in the
+    // channel; with more, in the request's thread: read_conversation is checked for that below.)
+    const requestId = named.dispatched![0]!.messageId
+    await vi.waitFor(async () => {
+      const after = await client.call<Snapshot>('snapshot', {})
+      const reply = after.messages.find((m) => m.run?.replyTo === requestId && m.author.kind === 'agent')
+      expect(reply?.run?.status).toBe('done')
+    }, { timeout: 20_000 })
+    const again = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: teamId })
+    expect(again.systemPrompt).toContain('situação real agora')
+    expect(again.systemPrompt).toContain(`para ${helper!.name} em #time: "@${helper!.handle} Faz um teste aqui no canal" → respondeu:`)
+    expect(again.openRequests?.some((r) => r.messageId === requestId)).toBe(false)
+
+    // Reading a channel shows thread replies, marked with what they answer: Eco said nobody had answered
+    // while the reply sat in the thread.
+    await client.call('sendMessage', { conversationId: teamId, text: 'Resposta na thread', threadId: requestId })
+    type ReadRes = { ok: boolean; output?: { messages: Array<{ id: string; text: string; reply_to?: string }> } }
+    await vi.waitFor(async () => {
+      const readTeam = await client.call<ReadRes>('realtimeCallTool', { conversationId: teamId, name: 'read_conversation', args: { conversation: '#time' } })
+      expect(readTeam.output?.messages).toContainEqual(expect.objectContaining({ text: 'Resposta na thread', reply_to: requestId }))
+    })
+
     // A handle already in the text counts as named, and is not written twice.
     const inText = await client.call<SendRes>('realtimeCallTool', {
       conversationId: teamId,
@@ -356,6 +436,33 @@ describe('realtime RPC integration in core', () => {
     })
     expect(dm.ok).toBe(true)
     expect(dm.dispatched).toEqual([expect.objectContaining({ agentId: helper!.id })])
+
+    // The case from the tablet: a call opened in the DM of an agent with a task the person typed to it.
+    // The task is context for whom it was sent to, not a turn of the call, and what the agent is on can
+    // be checked on the spot.
+    const dmId = dm.dispatched![0]!.conversationId
+    const helperIdle = async (): Promise<void> => {
+      const now = await client.call<Snapshot>('snapshot', {})
+      expect(now.messages.some((m) => m.author.kind === 'agent' && m.author.id === helper!.id && m.run?.status === 'working')).toBe(false)
+    }
+    await vi.waitFor(helperIdle, { timeout: 20_000 })
+    await client.call('sendMessage', { conversationId: dmId, text: 'Corrige os bugs 1 a 3 no PR' })
+    await vi.waitFor(async () => {
+      const after = await client.call<Snapshot>('snapshot', {})
+      const task = after.messages.find((m) => m.conversationId === dmId && m.text === 'Corrige os bugs 1 a 3 no PR')
+      expect(after.messages.some((m) => m.run?.replyTo === task?.id && m.run?.status === 'done')).toBe(true)
+    })
+    const inDm = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: dmId })
+    expect(inDm.recentTurns.some((t) => t.text.includes('Corrige os bugs'))).toBe(false)
+    expect(inDm.systemPrompt).toMatch(new RegExp(`→ ${helper!.name}: Corrige os bugs 1 a 3 no PR`))
+    type ActivityRes = { ok: boolean; error?: string; output?: { agent: string; activity: Array<{ state: string; request?: string; where: string; started: string; result?: string }> } }
+    const activity = await client.call<ActivityRes>('realtimeCallTool', { conversationId: dmId, name: 'agent_activity', args: { agent: `@${helper!.handle}` } })
+    expect(activity.ok).toBe(true)
+    expect(activity.output?.agent).toContain(helper!.name)
+    expect(activity.output?.activity[0]).toEqual(expect.objectContaining({ state: 'idle', where: 'dm', request: expect.stringContaining('Corrige os bugs') }))
+    expect(activity.output?.activity[0]?.result).toBeTruthy()
+    const nobody = await client.call<ActivityRes>('realtimeCallTool', { conversationId: dmId, name: 'agent_activity', args: { agent: 'Fulano' } })
+    expect(nobody.ok).toBe(false)
 
     // Clearing key removes it from Secrets
     const cleared = await client.call<RealtimeConfigView>('realtimeConfigure', {

@@ -24510,3 +24510,338 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   flex-direction: column;
   gap: 3px;
 }
+
+/* Voice call: the composer of the call's conversation becomes its controls (VoiceCallBar). */
+.conversation:has(.voice-glow) {
+  overflow: clip; /* the glow stays over the conversation column */
+}
+.voice-glow {
+  --level: 0.5;
+  --g1: rgba(240, 130, 50, 0.6);
+  --g2: rgba(240, 163, 65, 0.2);
+  position: absolute;
+  z-index: 0;
+  left: 50%;
+  bottom: 0;
+  width: 100vw;
+  height: 460px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: calc(0.5 + var(--level) * 0.5);
+  background: radial-gradient(42% 70% at 50% 100%, var(--g1) 0%, var(--g2) 45%, transparent 75%);
+  transition: opacity 0.25s, background 0.6s;
+}
+.voice-glow.is-speak {
+  --g1: rgba(15, 150, 145, 0.55);
+  --g2: rgba(15, 143, 140, 0.16);
+}
+.voice-glow:is(.is-think, .is-connecting) {
+  --g1: rgba(170, 150, 120, 0.32);
+  --g2: rgba(170, 150, 120, 0.08);
+  --level: 0.15 !important;
+}
+.voice-glow.is-wait {
+  --g1: rgba(170, 150, 120, 0.26);
+  --g2: rgba(170, 150, 120, 0.06);
+  --level: 0.1 !important;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .voice-glow {
+    animation: voice-glow-breathe 2.4s ease-in-out infinite;
+  }
+}
+@keyframes voice-glow-breathe {
+  50% {
+    filter: brightness(1.08) saturate(1.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-glow {
+    transition: none;
+  }
+}
+.voice-callbar {
+  position: relative;
+  z-index: 1;
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  padding: 12px 16px 30px;
+  box-shadow: 0 1px 2px rgba(var(--shadow-tint), 0.05), 0 18px 40px -22px rgba(var(--shadow-tint), 0.28);
+}
+.voice-callbar__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.voice-callbar__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.voice-callbar__pill b {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.voice-callbar.is-speak .voice-callbar__pill {
+  background: color-mix(in srgb, var(--c-teal) 16%, transparent);
+  color: var(--c-teal);
+}
+.voice-callbar:is(.is-think, .is-wait, .is-connecting) .voice-callbar__pill {
+  background: color-mix(in srgb, var(--text-3) 12%, transparent);
+  color: var(--text-2);
+}
+.voice-callbar__time {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.voice-callbar__where {
+  margin-left: auto;
+  font-weight: 500;
+}
+.voice-callbar__live {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 8px 6px 4px;
+  font-size: 18px;
+  line-height: 1.35;
+  color: var(--text);
+  text-wrap: balance;
+}
+.voice-callbar__live.is-muted {
+  color: var(--text-3);
+  font-size: 15px;
+}
+.voice-callbar__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 14.5px;
+  color: var(--text);
+}
+.voice-callbar__chip small {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.voice-callbar__sub {
+  display: block;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+.voice-callbar__type {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 6px;
+  padding: 6px 6px 6px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+}
+.voice-callbar__type input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  color: var(--text);
+}
+.voice-callbar__ctrls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  margin-top: 6px;
+}
+.voice-callbar__left {
+  display: flex;
+  gap: 8px;
+}
+.voice-callbar__right {
+  display: flex;
+  justify-content: flex-end;
+}
+.voice-callbar__btn {
+  height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--text-2);
+  font: 600 13px var(--font);
+  cursor: pointer;
+}
+.voice-callbar__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.voice-callbar__btn.is-on {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--panel);
+}
+.voice-callbar__end {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 25%, transparent);
+  color: var(--danger);
+}
+.voice-callbar__mic-wrap {
+  position: relative;
+}
+.voice-callbar__mic {
+  --mic: var(--accent);
+  position: relative;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--mic);
+  color: #fff;
+  box-shadow: 0 8px 22px -8px color-mix(in srgb, var(--mic) 70%, transparent);
+}
+.voice-callbar__mic::before,
+.voice-callbar__mic::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--mic) 28%, transparent);
+  inset: -7px;
+}
+.voice-callbar__mic::after {
+  inset: -15px;
+  border-color: color-mix(in srgb, var(--mic) 14%, transparent);
+}
+.voice-callbar__mic.is-speak {
+  --mic: var(--c-teal);
+}
+.voice-callbar__mic:is(.is-think, .is-connecting) {
+  --mic: #a99c8a;
+  box-shadow: none;
+}
+.voice-callbar__mic:is(.is-think, .is-connecting)::before,
+.voice-callbar__mic:is(.is-think, .is-connecting)::after,
+.voice-callbar__mic:is(.is-type, .is-muted)::before,
+.voice-callbar__mic:is(.is-type, .is-muted)::after {
+  display: none;
+}
+.voice-callbar__mic:is(.is-type, .is-muted) {
+  background: var(--panel);
+  color: var(--text-3);
+  border: 1px solid var(--border-strong);
+  box-shadow: none;
+}
+.voice-callbar__caption {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.voice-callbar.is-closed {
+  padding: 12px 16px;
+}
+.voice-callbar__fail {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* Another conversation while the call goes on: a strip back to it, over the field. */
+.voice-dock {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 7px 8px 7px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  font-size: 14px;
+  box-shadow: 0 8px 24px -18px rgba(var(--shadow-tint), 0.3);
+}
+.voice-dock__dot,
+.voice-session__live,
+.nav-item__call b {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+.voice-dock__what small {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.voice-dock__space {
+  flex: 1;
+}
+.voice-dock .voice-callbar__btn {
+  height: 34px;
+  min-width: 34px;
+  padding: 0 10px;
+}
+.voice-session__live {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+}
+.nav-item__call {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.nav-item__call b {
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+@media (max-width: 900px) {
+  .voice-callbar__live {
+    font-size: 19px;
+    min-height: 60px;
+  }
+  .voice-callbar__mic {
+    width: 72px;
+    height: 72px;
+  }
+  .voice-callbar__btn {
+    height: 48px;
+    min-width: 48px;
+  }
+}

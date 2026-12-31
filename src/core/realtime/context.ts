@@ -2,7 +2,7 @@
 // Kept strictly bounded by the provider's configured context preset so audio turns stay fast and cheap.
 import { L, inLang, type Lang } from '../../shared/lang'
 import type { Agent, Message } from '../../shared/types'
-import type { RealtimeTurn, VoiceAgentDetail } from '../../shared/realtime'
+import type { RealtimeDispatchedRun, RealtimeTurn, VoiceAgentDetail } from '../../shared/realtime'
 
 export interface BuildRealtimeContextInput {
   agents: readonly Agent[]
@@ -13,6 +13,11 @@ export interface BuildRealtimeContextInput {
   activePlace?: string
   // The agents are the members of the channel the call is in: said so, since only a named one answers there.
   inChannel?: boolean
+  // The requests sent by voice lately and how each stands now (voiceRequests).
+  requests?: readonly VoiceRequest[]
+  // Says who wrote each message typed in this place and to whom (placeHistory). Unset: none shown.
+  describe?: DescribeMessage
+  now?: number
   recentTurns: number
   maxHistoryChars: number
   agentDetail: VoiceAgentDetail
@@ -49,13 +54,11 @@ export function selectRecentTurns(
   maxChars: number
 ): RealtimeTurn[] {
   if (maxTurns <= 0 || maxChars <= 0) return []
+  // Only the lines of voice calls are turns: they are the only ones said to Eco. A message typed to an
+  // agent, replayed as the person's turn, was taken as a request to Eco (it said it would fix a list of
+  // bugs sent to an engineer), and an agent's reply, as Eco's own words. Those go in placeHistory.
   const chronological = [...messages]
-    .filter(
-      (m) =>
-        !m.threadId &&
-        m.text.trim().length > 0 &&
-        (m.author.kind === 'person' || m.author.kind === 'agent' || m.author.kind === 'voice')
-    )
+    .filter((m) => !m.threadId && m.text.trim().length > 0 && isCallLine(m))
     .sort((a, b) => a.at - b.at)
 
   const picked: RealtimeTurn[] = []
@@ -84,6 +87,38 @@ export function selectRecentTurns(
   return picked
 }
 
+const isCallLine = (m: Message): boolean => m.author.kind === 'voice' || (m.author.kind === 'person' && !!m.voiceSessionId)
+
+// Who wrote a message and whom it was for, as Eco reads it: "Gian → Edu".
+export type DescribeMessage = (m: Message) => { from: string; to?: string }
+
+// What was written in this place outside the calls, newest last, each line saying who wrote it and to
+// whom: context, never a request to Eco.
+export function placeHistory(
+  messages: readonly Message[],
+  describe: DescribeMessage,
+  maxLines: number,
+  maxChars: number,
+  now: number
+): string {
+  if (maxLines <= 0 || maxChars <= 0) return ''
+  const written = [...messages]
+    .filter((m) => !m.threadId && m.text.trim().length > 0 && !isCallLine(m) && (m.author.kind === 'person' || m.author.kind === 'agent'))
+    .sort((a, b) => a.at - b.at)
+  const lines: string[] = []
+  let chars = 0
+  for (let i = written.length - 1; i >= 0 && lines.length < maxLines; i--) {
+    const m = written[i]!
+    const { from, to } = describe(m)
+    const line = `- ${agoText(now - m.at)}, ${to ? `${from} → ${to}` : from}: ${oneLine(m.text, 300)}`
+    if (chars + line.length > maxChars && lines.length) break
+    chars += line.length
+    lines.push(line)
+  }
+  if (!lines.length) return ''
+  return [L('core.realtime.placeHistoryHeader'), ...lines.reverse()].join('\n')
+}
+
 export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRealtimeContext {
   const systemPrompt = inLang(input.language, () => {
     const team = formatAgents(input.agents, input.agentDetail)
@@ -101,7 +136,9 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       [who, about].filter(Boolean).join(' '),
       where,
       L(input.inChannel ? 'core.realtime.channelAgentsHeader' : 'core.realtime.teamHeader'),
-      team
+      team,
+      input.describe ? placeHistory(input.messages, input.describe, input.recentTurns, Math.floor(input.maxHistoryChars / 2), input.now ?? Date.now()) : '',
+      formatRequests(input.requests ?? [], input.now ?? Date.now())
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -109,4 +146,61 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
 
   const recentTurns = selectRecentTurns(input.messages, input.recentTurns, input.maxHistoryChars)
   return { systemPrompt, recentTurns }
+}
+
+export type VoiceRequestState = 'answered' | 'working' | 'needs_you' | 'failed' | 'not_started'
+
+export interface VoiceRequest extends RealtimeDispatchedRun {
+  at: number
+  text: string
+  state: VoiceRequestState
+  reply?: string
+}
+
+// How a request stands now, from the reply its agent gave to it (in a channel's thread or right in the
+// conversation, a run says which message it answers). A new call only had the spoken lines, where earlier
+// ones said "still monitoring", and no thread replies: it kept saying answered requests were open.
+export function requestState(
+  request: Message,
+  agentId: string | undefined,
+  messages: readonly Message[]
+): { state: VoiceRequestState; reply?: string } {
+  const reply = messages
+    .filter((m) => m.author.kind === 'agent' && (!agentId || m.author.id === agentId) && (m.run?.replyTo === request.id || m.threadId === request.id))
+    .at(-1)
+  if (!reply) return { state: 'not_started' }
+  const status = reply.run?.status ?? 'done'
+  if (status === 'working' || status === 'paused') return { state: 'working' }
+  if (status === 'waiting_input' || status === 'waiting_approval') return { state: 'needs_you', reply: reply.text }
+  if (status !== 'done') return { state: 'failed', reply: reply.run?.error || reply.text }
+  return reply.text.trim() ? { state: 'answered', reply: reply.text } : { state: 'not_started' }
+}
+
+const agoText = (ms: number): string => {
+  const min = Math.floor(ms / 60_000)
+  if (min < 1) return L('core.realtime.request.justNow')
+  if (min < 60) return L('core.realtime.request.minAgo', { n: min })
+  return L('core.realtime.request.hoursAgo', { n: Math.floor(min / 60) })
+}
+
+function formatRequests(requests: readonly VoiceRequest[], now: number): string {
+  if (!requests.length) return ''
+  const lines = requests.map((r) => {
+    const state =
+      r.state === 'answered'
+        ? L('core.realtime.request.answered', { reply: oneLine(r.reply ?? '', 220) })
+        : r.state === 'needs_you'
+          ? L('core.realtime.request.needsYou', { reply: oneLine(r.reply ?? '', 160) })
+          : r.state === 'failed'
+            ? L('core.realtime.request.failed', { reply: oneLine(r.reply ?? '', 160) })
+            : L(r.state === 'working' ? 'core.realtime.request.working' : 'core.realtime.request.notStarted')
+    return L('core.realtime.request.line', {
+      ago: agoText(now - r.at),
+      who: r.agentName || r.targetName,
+      where: r.targetName,
+      text: oneLine(r.text, 120),
+      state
+    })
+  })
+  return [L('core.realtime.requestsHeader'), ...lines].join('\n')
 }

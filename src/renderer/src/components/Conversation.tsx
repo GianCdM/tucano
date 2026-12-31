@@ -143,7 +143,8 @@ import { COFRE } from '../../../shared/vault'
 import { PanelResize } from './SidebarResize'
 import { canRecord, NoSound, record, type Recording } from '../voice'
 import { useVoice, VoicePopover } from './VoiceSetup'
-import { VoiceConversationButton, VoiceMessageRow, VoiceSessionBlock } from './VoiceConversation'
+import { VoiceCallBar, VoiceCallDock, VoiceConversationButton, VoiceMessageRow, VoiceSessionBlock } from './VoiceConversation'
+import { useCall } from '../voice-call'
 import { ArtifactCard, BrowserCard, ServiceCard, SidePanel, WidenButton } from './Panel'
 import { onComposerImages } from '../composer-attach'
 import { describeRoutine, when } from './Routines'
@@ -4561,6 +4562,8 @@ function useInSight(field: RefObject<HTMLElement | null>, selector: string | und
 export function Composer({ conversationId, threadId, members, placeholder, tools, notice, onJump, plain = false }: { conversationId: string; threadId?: string; members: Agent[]; placeholder: string; tools?: ReactNode; notice?: ReactNode; onJump?: (messageId: string, threadId?: string) => void; plain?: boolean }): ReactNode {
   const key = threadId ?? conversationId // the draft's
   const draft = draftFor(key)
+  // A voice call that belongs here: the field becomes its controls (a thread keeps its own field).
+  const onCall = useCall((c) => !threadId && c?.conversationId === conversationId)
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null)
   const [active, setActive] = useState(0)
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -4852,6 +4855,10 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
       {notice}
       {/* Only where it can take you to the card: the intro's short chats have it in plain sight. */}
       {strip && onJump && !calling && !cardInView && !askInSight && <AskStrip asked={strip.q} who={strip.who} inThread={!asked && !isDm} more={strip.n - 1} onOpen={() => onJump(strip.q.id, strip.q.threadId)} />}
+      {!threadId && <VoiceCallDock conversationId={conversationId} />}
+      {onCall ? (
+        <VoiceCallBar conversationId={conversationId} />
+      ) : (
       <div className={`composer ${plain ? 'composer--plain' : ''}`}>
         <AttachedList items={images} onRemove={(i) => setImages(images.filter((_, j) => j !== i))} />
         <div className="composer__field">
@@ -4913,6 +4920,7 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
           </button>
         </div>
       </div>
+      )}
     </div>
   )
 }

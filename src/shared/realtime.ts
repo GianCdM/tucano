@@ -121,7 +121,7 @@ export interface RealtimeToolResult {
   dispatched?: RealtimeDispatchedRun[] // one per agent called
 }
 
-export type RealtimeSessionGrant =
+export type RealtimeSessionGrant = (
   | {
       transport: 'websocket'
       provider: 'gemini'
@@ -151,3 +151,8 @@ export type RealtimeSessionGrant =
       recentTurns: RealtimeTurn[]
       tools: RealtimeToolDecl[]
     }
+) & {
+  // Requests sent by voice still open when the call starts: the call waits on them as on its own, so
+  // "I'll tell you when it's done" is true after reconnecting too.
+  openRequests?: Array<RealtimeDispatchedRun & { at: number }>
+}
