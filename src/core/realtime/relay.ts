@@ -3,7 +3,7 @@ import type { VoiceRelayBrief } from '../../shared/types'
 import type { ToolDef } from '../gateway'
 
 export const VOICE_REPLY = 'voice_reply'
-export const MAX_SPOKEN_LENGTH = 800
+export const MAX_SPOKEN_LENGTH = 1200
 
 const MAX_INTENT_CHARS = 160
 const MAX_CONTEXT_CHARS = 400

@@ -3,10 +3,10 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { buildRealtimeTools } from '../src/core/realtime'
 import { geminiSchema } from '../src/core/realtime/gemini'
 import { openaiSchema } from '../src/core/realtime/openai'
-import { formatVoiceRelayBrief, sanitizeVoiceRelayBrief } from '../src/core/realtime/relay'
+import { formatVoiceRelayBrief, MAX_SPOKEN_LENGTH, sanitizeVoiceRelayBrief, voiceReplyTool } from '../src/core/realtime/relay'
 import { cleanTextForVoice, runVoiceTool, VOICE_READ_TEXT_MAX, VOICE_THREAD_TEXT_MAX, VOICE_TOOL_MAX_CHARS, type VoiceToolsDeps } from '../src/core/realtime/voice-tools'
 import { SearchGate } from '../src/core/message-search'
-import { setLang } from '../src/shared/lang'
+import { L, setLang } from '../src/shared/lang'
 import type { RealtimeConfigView, RealtimeSessionGrant, RealtimeToolResult } from '../src/shared/realtime'
 import type { Snapshot } from '../src/shared/rpc'
 import { bootCore } from './helpers/core'
@@ -510,5 +510,24 @@ describe('voice tool edge cases (SearchGate, skip, multi-question, approvals sta
     const skipped = await runVoiceTool({ conversationId: 'c1', name: 'answer_question', args: { message_id: 'q-multi', skip: true }, useTuca: true }, deps)
     expect(skipped).toEqual({ ok: true, output: { message_id: 'q-multi', skipped: true } })
     expect(cancelQuestion).toHaveBeenCalledWith('q-multi')
+  })
+
+  it('uses conversational rhythm prompts in pt/en and allows 1200-char voice_reply', () => {
+    expect(MAX_SPOKEN_LENGTH).toBe(1200)
+    expect((voiceReplyTool().inputSchema.properties as { text: { maxLength: number } }).text.maxLength).toBe(1200)
+    for (const lang of ['pt', 'en'] as const) {
+      setLang(lang)
+      for (const key of [
+        'core.realtime.relayPrompt',
+        'core.realtime.systemPromptBase',
+        'core.realtime.tucaRole',
+        'core.realtime.previewPrompt'
+      ] as const) {
+        const text = L(key)
+        expect(text).not.toMatch(/frases curtas|short sentences|Keep conversation brief/i)
+        expect(text).toMatch(/ritmo natural|tom natural|natural conversational rhythm/i)
+      }
+    }
+    setLang('pt')
   })
 })

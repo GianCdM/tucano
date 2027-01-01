@@ -16,7 +16,7 @@ vi.mock('../src/renderer/src/store', () => ({
 }))
 vi.mock('../src/renderer/src/voice', () => ({ canRecord: () => true }))
 
-import { activityNotes, AGENT_SLOW_MS, askedNote, canDeliverVoiceNote, checkPending, hasOpenVoiceRequest, idleLimitMs, NATURAL_PAUSE_MS, REPLY_GRACE_MS, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
+import { activityNotes, AGENT_SLOW_MS, askedNote, canDeliverVoiceNote, checkPending, hasOpenVoiceRequest, idleLimitMs, NATURAL_PAUSE_MS, REPLY_GRACE_MS, trimForVoice, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
 import type { RealtimeEvent } from '../src/renderer/src/realtime/transport'
 import { GeminiWebSocketTransport, setupError } from '../src/renderer/src/realtime/gemini-ws'
 import type { Delegation, Message } from '../src/shared/types'
@@ -364,5 +364,14 @@ describe('delegated waits and natural pause delivery', () => {
     t.sendToolResult('c3', { messages: [] })
     expect(sent).toHaveLength(1)
     t.setIdleTimeout(0)
+  })
+
+  it('allows up to 700 chars by default in trimForVoice before truncating', () => {
+    const within = 'a'.repeat(700)
+    expect(trimForVoice(within)).toBe(within)
+    const over = 'b'.repeat(750)
+    const trimmed = trimForVoice(over)
+    expect(trimmed).toHaveLength(700)
+    expect(trimmed.endsWith('…')).toBe(true)
   })
 })

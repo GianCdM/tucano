@@ -10,6 +10,7 @@ const fixture = vi.hoisted(() => ({
   sawSource: false,
   relaySystems: [] as string[],
   ordinarySystem: '',
+  ordinaryPrompt: '',
   ordinaryTool: undefined as CallToolResult | undefined
 }))
 
@@ -36,6 +37,7 @@ vi.mock('../src/core/engines/fake', async (original) => {
           }
         } else if (turn.mcpUrl && turn.prompt.includes('Test ordinary voice tool scope.')) {
           fixture.ordinarySystem = turn.system
+          fixture.ordinaryPrompt = turn.prompt
           fixture.ordinaryTool = await actual.callTool(turn.mcpUrl, 'voice_reply', { text: 'Forbidden here' }) as CallToolResult
           yield { type: 'done' as const, text: 'Ordinary turn finished.', usage }
         } else {
@@ -155,6 +157,8 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   await vi.waitFor(() => expect(fixture.ordinaryTool?.isError).toBe(true))
   expect(fixture.ordinarySystem).not.toMatch(/palavras exatas da pessoa|person’s exact words/)
   expect(fixture.ordinarySystem).not.toMatch(/Este pedido veio de uma chamada por voz|This request came from a voice call/)
+  expect(fixture.ordinaryPrompt).not.toMatch(/Resumo privado da chamada|Private voice-call brief/)
+  expect(fixture.ordinaryPrompt).not.toContain('The last known timestamp was 7h42.')
   await client.call('realtimeConfigure', { useTuca: false })
   // An existing call keeps its mode (relay_to_tuca still available, send_message still blocked) even if settings change mid-call.
   expect((await tool('send_message', { to: `#geral`, text: 'x' })).ok).toBe(false)

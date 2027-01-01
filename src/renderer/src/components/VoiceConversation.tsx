@@ -241,7 +241,7 @@ const formatClock = (seconds: number): string => {
   return `${m}:${s < 10 ? '0' : ''}${s}`
 }
 
-const trimForVoice = (text: string, max = 380): string => {
+export const trimForVoice = (text: string, max = 700): string => {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`
 }
