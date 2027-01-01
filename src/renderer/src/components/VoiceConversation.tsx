@@ -608,12 +608,12 @@ function phaseText(phase: CallPhase, view: CallView | undefined): { pill: string
   const name = L('ui.voiceConversation.assistant')
   if (phase === 'connecting') return { pill: L('ui.voiceConversation.stateConnecting'), live: L('ui.voiceConversation.connectingHint'), caption: '' }
   if (phase === 'closed') return { pill: L('ui.voiceConversation.stateClosed'), live: '', caption: '' }
-  if (phase === 'speak') return { pill: L('ui.voiceCall.ecoSpeaking', { name }), live: L('ui.voiceCall.talkOverToInterrupt'), caption: L('ui.voiceCall.hearingYouToo') }
-  if (phase === 'think') return { pill: L('ui.voiceCall.thinking'), live: L('ui.voiceCall.thinkingLive', { name }), caption: L('ui.voiceCall.canInterrupt') }
+  if (phase === 'speak') return { pill: L('ui.voiceCall.ecoSpeaking', { name }), live: L('ui.voiceCall.talkOverToInterrupt'), caption: '' }
+  if (phase === 'think') return { pill: L('ui.voiceCall.thinking'), live: L('ui.voiceCall.thinkingLive', { name }), caption: '' }
   if (phase === 'type') return { pill: L('ui.voiceConversation.stateListening'), live: '', caption: L('ui.voiceCall.pausedWhileTyping') }
   if (view?.muted) return { pill: L('ui.voiceConversation.stateMuted'), live: L('ui.voiceCall.unmuteToTalk'), caption: L('ui.voiceCall.micMuted') }
-  if (phase === 'wait') return { pill: L('ui.voiceCall.waiting'), live: '', caption: L('ui.voiceConversation.stateListening') }
-  return { pill: L('ui.voiceConversation.stateListening'), live: L('ui.voiceCall.goAhead', { name }), caption: L('ui.voiceCall.speakWhenever') }
+  if (phase === 'wait') return { pill: L('ui.voiceCall.waiting'), live: '', caption: '' }
+  return { pill: L('ui.voiceConversation.stateListening'), live: L('ui.voiceCall.goAhead', { name }), caption: '' }
 }
 
 function TucaRequestButton({ request }: { request: NonNullable<Message['voiceRequest']> }): ReactNode {

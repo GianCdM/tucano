@@ -228,6 +228,35 @@ describe('VoiceConversation UI', () => {
       expect(html).toContain('Digitar')
     })
 
+    it.each<{ phase: string; state: Partial<CallView> }>([
+      { phase: 'listen', state: {} },
+      { phase: 'think', state: { items: [{ id: 1, role: 'user', text: 'Faz um teste', final: true }] } },
+      { phase: 'speak', state: { state: 'speaking' } },
+      { phase: 'wait', state: { waits: [{ name: 'Nina', since: 0 }] } }
+    ])('leaves the space under the mic empty in the $phase phase', ({ phase, state }) => {
+      setLang('pt')
+      call(state)
+      const html = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(html).toContain(`voice-glow is-${phase}`)
+      expect(html).not.toContain('voice-callbar__caption')
+    })
+
+    it('keeps the mute and typing captions and the connection hint', () => {
+      setLang('pt')
+      call({ muted: true })
+      const muted = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(muted).toContain('class="voice-callbar__caption">Microfone silenciado</span>')
+
+      call({ muted: true, typing: true })
+      const typing = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(typing).toContain('class="voice-callbar__caption">Pausado enquanto você digita</span>')
+
+      call({ state: 'connecting' })
+      const connecting = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(connecting).toContain('Abrindo conexão de áudio ao vivo…')
+      expect(connecting).not.toContain('voice-callbar__caption')
+    })
+
     it('keeps the latest user caption while Curió speaks and after the transcript is finalized', () => {
       setLang('pt')
       const line = { id: 1, role: 'user' as const, text: 'Esta é a minha legenda', final: false }
