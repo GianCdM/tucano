@@ -24142,8 +24142,12 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   position: relative;
   isolation: isolate;
   overflow: clip;
-  margin-block: 12px;
   border-radius: 20px;
+}
+.settings-group__box > .voice-test,
+:root[data-skin] .settings-group__box > .voice-test {
+  padding-block: 0;
+  border-top: 0;
 }
 
 .conversation:has(.voice-glow) {
