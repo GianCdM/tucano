@@ -301,7 +301,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
         this.outputStarted = false
         this.flushPlayback()
         this.onEvent?.({ type: 'interrupted' })
-        this.onEvent?.({ type: 'state', state: 'listening' })
+        this.playbackEnded()
       }
 
       // Interim updates can revise a hypothesis. Keep them out of the final
@@ -344,6 +344,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       }
 
       if (content.turnComplete) {
+        const hadAudio = this.outputStarted
         this.outputStarted = false
         this.onEvent?.({ type: 'input-caption', text: '' })
         // Gemini's model turn and its input transcription are independent streams.
@@ -356,9 +357,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
           this.lastOutputText = ''
         }
         this.onEvent?.({ type: 'output-complete' })
-        if (this.activeSources.size === 0) {
-          this.onEvent?.({ type: 'state', state: 'listening' })
-        }
+        if (hadAudio && this.activeSources.size === 0) this.playbackEnded()
       }
     }
 
@@ -454,14 +453,19 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     this.meterTimer ??= setInterval(() => this.emitLevels(), PLAYBACK_METER_MS)
 
     src.onended = () => {
-      this.activeSources.delete(src)
-      if (!this.closed && this.activeSources.size === 0) {
-        this.clearPlaybackMeter()
-        this.emitLevels()
-        this.onEvent?.({ type: 'state', state: 'listening' })
-      }
+      if (!this.activeSources.delete(src) || this.activeSources.size > 0) return
+      this.clearPlaybackMeter()
+      this.emitLevels()
+      // More chunks can arrive after a gap. Stay in the spoken turn until both
+      // the provider and the local audio queue have finished.
+      if (!this.outputStarted) this.playbackEnded()
     }
     src.start(startAt)
+  }
+
+  private playbackEnded(): void {
+    this.resetIdleTimer()
+    this.onEvent?.({ type: 'state', state: 'listening' })
   }
 
   // Keep Web Audio at the device's rate and route the playback bus through a WebRTC track.
@@ -507,7 +511,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     if (this.closed || this.idleTimeoutMs <= 0) return
     this.idleTimer = setTimeout(() => {
-      if (!this.closed) this.disconnect('idle')
+      if (!this.closed && !this.outputStarted && this.activeSources.size === 0) this.disconnect('idle')
     }, ms)
   }
 

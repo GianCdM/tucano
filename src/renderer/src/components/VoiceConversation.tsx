@@ -410,8 +410,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
           endingByAssistantRef.current = true
           clearEndTimer()
           endTimerRef.current = setTimeout(() => {
-            if (endingByAssistantRef.current) finishByAssistant()
-          }, 2800)
+            // A missing farewell must not keep the call open forever, but a
+            // long one must finish through the transport's playback state.
+            if (endingByAssistantRef.current && !speakingRef.current) finishByAssistant()
+          }, 10_000)
           return
         }
         const convId = activeConvIdRef.current

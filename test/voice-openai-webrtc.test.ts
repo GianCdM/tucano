@@ -165,6 +165,9 @@ describe('OpenAI call over WebRTC', () => {
     expect(s.audio.play).toHaveBeenCalledOnce()
     expect(s.track.enabled).toBe(true)
     s.ch.server({ type: 'input_audio_buffer.speech_started', item_id: 'u1' })
+    expect(s.events).not.toContainEqual({ type: 'interrupted' })
+    expect(states(s.events).at(-1)).toBe('speaking')
+    s.ch.server({ type: 'output_audio_buffer.cleared', response_id: 'a1' })
     expect(s.events).toContainEqual({ type: 'interrupted' })
     s.t.disconnect()
   })
@@ -255,11 +258,37 @@ describe('OpenAI call over WebRTC', () => {
     expect(s.events.some((e) => e.type === 'tool_call')).toBe(false)
   })
 
+  it('keeps a long count playing through transcript completion, generation completion and idle expiry', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await open(s)
+    try {
+      const remote = { id: 'count-playback' }
+      s.peer.ontrack?.({ streams: [remote] })
+      s.t.setIdleTimeout(250)
+      s.ch.server({ type: 'output_audio_buffer.started', response_id: 'current' })
+      s.ch.server({ type: 'response.output_audio_transcript.done', item_id: 'count', response_id: 'current', transcript: '1, 2, 3, … 20.' })
+      s.ch.server({ type: 'response.done', response: { status: 'completed' } })
+      s.ch.server({ type: 'output_audio_buffer.stopped', response_id: 'previous' })
+      vi.advanceTimersByTime(10_000)
+      expect(states(s.events)).toEqual(['connecting', 'listening', 'speaking'])
+      expect(s.audio.srcObject).toBe(remote)
+
+      s.ch.server({ type: 'output_audio_buffer.stopped', response_id: 'current' })
+      expect(states(s.events).at(-1)).toBe('listening')
+      vi.advanceTimersByTime(250)
+      expect(states(s.events).at(-1)).toBe('closed:idle')
+    } finally {
+      s.t.disconnect()
+    }
+  })
+
   it('speaks, is interrupted, and listens again, as the screen shows it', async () => {
     const s = setup()
     await open(s)
     s.ch.server({ type: 'output_audio_buffer.started', response_id: 'r1' })
     s.ch.server({ type: 'input_audio_buffer.speech_started', item_id: 'u2' })
+    s.ch.server({ type: 'output_audio_buffer.cleared', response_id: 'r1' })
     expect(s.events.some((e) => e.type === 'interrupted')).toBe(true)
     s.ch.server({ type: 'output_audio_buffer.started', response_id: 'r2' })
     s.ch.server({ type: 'output_audio_buffer.stopped', response_id: 'r2' })

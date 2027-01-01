@@ -87,6 +87,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   private closed = false
   private opened = false
   private speaking = false
+  private playbackResponseId: string | undefined
   private responding = false // a response is being generated: a new response.create would be refused
   private responseWanted = false
   private openCalls = new Set<string>()
@@ -238,12 +239,6 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
       case 'input_audio_buffer.speech_started':
         this.resetIdleTimer()
         this.onEvent?.({ type: 'speech-start', role: 'user', at: Date.now(), turnId: ev.item_id })
-        // The server already cut the voice short (WebRTC truncates what wasn't played); the screen follows.
-        if (this.speaking) {
-          this.speaking = false
-          this.onEvent?.({ type: 'interrupted' })
-          this.onEvent?.({ type: 'state', state: 'listening' })
-        }
         return
       case 'input_audio_buffer.speech_stopped':
         this.resetIdleTimer()
@@ -258,14 +253,18 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
       case 'output_audio_buffer.started':
         this.resetIdleTimer()
         this.speaking = true
+        this.playbackResponseId = ev.response_id
         this.onEvent?.({ type: 'speech-start', role: 'assistant', at: Date.now(), turnId: ev.response_id })
         this.onEvent?.({ type: 'state', state: 'speaking' })
         return
       case 'output_audio_buffer.stopped':
       case 'output_audio_buffer.cleared':
-        this.resetIdleTimer()
-        if (!this.speaking) return
+        if (!this.speaking || (ev.response_id && this.playbackResponseId && ev.response_id !== this.playbackResponseId)) return
         this.speaking = false
+        this.playbackResponseId = undefined
+        this.resetIdleTimer()
+        // A speech detection event can arrive before playback is actually cleared.
+        if (ev.type === 'output_audio_buffer.cleared') this.onEvent?.({ type: 'interrupted' })
         this.onEvent?.({ type: 'level', input: 0, output: 0 })
         this.onEvent?.({ type: 'state', state: 'listening' })
         return
@@ -422,7 +421,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     if (this.closed || !this.opened || this.idleTimeoutMs <= 0) return
     this.idleTimer = setTimeout(() => {
-      if (!this.closed) this.disconnect('idle')
+      if (!this.closed && !this.speaking) this.disconnect('idle')
     }, ms)
   }
 

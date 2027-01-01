@@ -48,7 +48,7 @@ class FakeAudioContext {
     duration: length / rate,
     getChannelData: () => new Float32Array(length)
   }))
-  createBufferSource = vi.fn(() => ({ connect: vi.fn(), start: vi.fn(), stop: vi.fn() }))
+  createBufferSource = vi.fn(() => ({ connect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null as (() => void) | null }))
   close = vi.fn(async () => {})
 
   constructor(options?: AudioContextOptions) {
@@ -63,6 +63,53 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   vi.mocked(routeThroughWebRtc).mockReset()
+})
+
+it('keeps a long count active across a network gap, turn completion and idle expiry', async () => {
+  vi.useFakeTimers()
+  vi.mocked(routeThroughWebRtc).mockResolvedValue({ close: vi.fn() })
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } })
+  vi.stubGlobal('AudioContext', FakeAudioContext)
+  vi.stubGlobal('WebSocket', FakeSocket)
+  const t = new GeminiWebSocketTransport()
+  const events = vi.fn()
+  const connected = t.connect({ ...grant, idleTimeoutSec: 1 }, events)
+  await Promise.resolve()
+  const send = (message: unknown) => FakeSocket.instance.onmessage!({ data: JSON.stringify(message) })
+  const content = (value: unknown) => send({ serverContent: value })
+  const states = () => events.mock.calls.map(([event]) => event).filter((event) => event.type === 'state').map((event) => event.state)
+  const chunk = { modelTurn: { parts: [{ inlineData: {
+    mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(24_000 * 2 * 2).toString('base64')
+  } }] } }
+
+  try {
+    await send({ setupComplete: {} })
+    await connected
+    const output = FakeAudioContext.instances[0]!
+    await content(chunk)
+    const first = output.createBufferSource.mock.results[0]!.value
+    output.currentTime = 2.02
+    first.onended!()
+    expect(states().at(-1)).toBe('speaking')
+
+    await content(chunk)
+    await content(chunk)
+    await content({ outputTranscription: { text: '1, 2, 3, … 20.', finished: true }, turnComplete: true })
+    const [, middle, tail] = output.createBufferSource.mock.results.map((result) => result.value)
+    expect(events).toHaveBeenCalledWith({ type: 'transcript', role: 'assistant', text: '1, 2, 3, … 20.', final: true })
+    vi.advanceTimersByTime(4_000)
+    expect(states().at(-1)).toBe('speaking')
+    expect(tail!.stop).not.toHaveBeenCalled()
+    middle!.onended!()
+    expect(states().at(-1)).toBe('speaking')
+    tail!.onended!()
+    expect(states().at(-1)).toBe('listening')
+    vi.advanceTimersByTime(1_000)
+    expect(states().at(-1)).toBe('closed')
+  } finally {
+    t.disconnect()
+    await vi.runAllTimersAsync()
+  }
 })
 
 it('waits for the local playback route and uses native contexts while keeping the Gemini PCM rates', async () => {
