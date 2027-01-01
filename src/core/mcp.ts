@@ -21,8 +21,6 @@ import { FELT_LOOK } from '../shared/felt'
 export interface McpCaller {
   person: { id: string; name: string; role: string }
   key: HarnessKey
-  // A live voice call (core/realtime) reading through the same tools: shorter answers, said aloud.
-  surface?: 'voice'
 }
 
 // One line of what ran (list_runs).
@@ -92,9 +90,6 @@ export const MAX_WAIT_SECONDS = 45
 // answered again lately it brings into the latest page.
 const THREAD_SHOWN = 3
 const LATE_THREADS = 5
-// Read for a voice call: fewer messages, each cut, so what is said aloud stays short.
-const VOICE_READ = 10
-const VOICE_TEXT = 600
 const POLL_MS = 1000
 const MAX_BODY = 256 * 1024
 
@@ -319,13 +314,6 @@ export class McpDoor {
     return answer === undefined ? out(202) : out(200, answer)
   }
 
-  // One tool called from inside the Tucano (a voice call), as tools/call would: the key's level, then the tool.
-  async callTool(name: string, args: Args, who: McpCaller): Promise<ToolResult> {
-    const r = await this.rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, who)
-    const error = r?.['error'] as { message?: string } | undefined
-    return error ? { content: [{ type: 'text', text: error.message ?? 'It failed.' }], isError: true } : (r?.['result'] as ToolResult)
-  }
-
   // One JSON-RPC message: its answer, or nothing for a notification.
   async rpc(msg: unknown, who: McpCaller): Promise<Json | undefined> {
     const m = (msg && typeof msg === 'object' ? msg : {}) as Json
@@ -512,15 +500,6 @@ export class McpDoor {
             pending_questions: snap.inbox.questions.map((q) => pendingQuestionView(snap, q, d.message(q.id)?.run)),
             pending_approvals: snap.inbox.approvals.map((ap) => pendingApprovalView(snap, ap, d.message(ap.messageId)?.threadId))
           }
-          // A call holds what it reads for the rest of the call, paid again each turn: who is who and what
-          // waits, not each agent's instructions, skills and connectors (13k tokens on a real team).
-          if (who.surface === 'voice') {
-            return fenced({
-              agents: snap.agents.filter((a) => a.kind !== 'tuca' && !a.archived).map((a) => ({ id: a.id, name: a.name, handle: `@${a.handle}`, role: a.role })),
-              channels: channels(snap).map((c) => ({ id: c.id, name: `#${c.name}`, topic: c.topic ?? '', members: c.members.map((id) => agentName(snap, id)) })),
-              ...pending
-            })
-          }
           const you = snap.people.find((p) => p.id === snap.you)
           return fenced({
             tucano: snap.settings.workspaceName,
@@ -572,20 +551,17 @@ export class McpDoor {
           ['conversation']
         ),
         run: async (a, who) => {
-          const voice = who.surface === 'voice'
           const snap = await this.snap(who)
           const conversationId = await this.conversationOf(who, snap, need(a, 'conversation', 200))
-          const limit = num(a, 'limit', 1, 100) ?? (voice ? VOICE_READ : 30)
-          // A call's own lines are in the model's context already: read again, they pushed the rest out.
-          const kept = (m: Message): boolean => !m.id.startsWith('heritage:') && !(voice && m.voiceSessionId)
+          const limit = num(a, 'limit', 1, 100) ?? 30
+          const kept = (m: Message): boolean => !m.id.startsWith('heritage:')
           const view = (m: Message, extra: Json = {}): Json => ({
             id: m.id,
             at: m.at,
             time: new Date(m.at).toISOString(),
             author: m.author.kind === 'person' ? personName(snap, m.author.id) : m.author.kind === 'agent' ? agentName(snap, m.author.id) : m.author.kind === 'routine' ? `routine ${m.routine?.name ?? ''}`.trim() : m.author.kind === 'voice' ? L('core.realtime.voiceName') : 'Tucano',
             ...(m.threadId ? { thread: m.threadId } : {}),
-            // Said aloud, a whole long reply is too much: the card and the questions are never cut.
-            text: voice && m.text.length > VOICE_TEXT ? `${m.text.slice(0, VOICE_TEXT - 1)}…` : m.text,
+            text: m.text,
             ...(m.run?.result ? { result_card: cardText(m.run.result) } : {}),
             ...(m.run && m.run.status !== 'done' ? { status: m.run.status } : {}),
             ...(m.run?.status === 'waiting_input' && questionsOf(m.run).length

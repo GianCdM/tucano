@@ -130,6 +130,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private waitingRelay: Array<Extract<RealtimeEvent, { type: 'tool_call' }>> = []
   private relayTimer: ReturnType<typeof setTimeout> | undefined
   private relaySettleTimer: ReturnType<typeof setTimeout> | undefined
+  private cancelledCalls = new Set<string>()
+  private callNames = new Map<string, string>()
+  private callBatches: Array<{ ids: Set<string>; responses: Array<{ id: string; name?: string; response: { output: unknown } }> }> = []
   private lastOutputText = ''
 
   async connect(grant: RealtimeSessionGrant, onEvent: (e: RealtimeEvent) => void): Promise<void> {
@@ -142,6 +145,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     this.idleTimeoutMs = grant.idleTimeoutSec * 1000
     this.lastInputText = ''
     this.lastOutputText = ''
+    this.cancelledCalls.clear()
+    this.callNames.clear()
+    this.callBatches = []
     this.inputLevel = 0
     onEvent({ type: 'state', state: 'connecting' })
 
@@ -363,25 +369,44 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
     if (msg.toolCall?.functionCalls) {
       this.resetIdleTimer()
-      for (const fc of msg.toolCall.functionCalls) {
-        if (fc.id && fc.name) {
-          const call = { type: 'tool_call' as const, callId: fc.id, name: fc.name, args: fc.args ?? {} }
-          if (fc.name !== 'relay_to_tuca') this.onEvent?.(call)
-          else if (this.inputFinal && !this.lastInputText) {
-            this.inputFinal = false
-            this.onEvent?.(call)
-          } else {
-            this.inputFinal = false
-            this.waitingRelay.push(call)
-            this.relayTimer ??= setTimeout(() => this.releaseRelay(), RELAY_TRANSCRIPT_TIMEOUT_MS)
-            this.waitForInputToSettle()
-          }
+      const valid = msg.toolCall.functionCalls.filter((fc): fc is { id: string; name: string; args?: Record<string, unknown> } => !!fc.id && !!fc.name)
+      if (valid.length > 1) {
+        this.callBatches.push({ ids: new Set(valid.map((fc) => fc.id)), responses: [] })
+      }
+      for (const fc of valid) {
+        this.callNames.set(fc.id, fc.name)
+        const call = { type: 'tool_call' as const, callId: fc.id, name: fc.name, args: fc.args ?? {} }
+        if (fc.name !== 'relay_to_tuca') this.onEvent?.(call)
+        else if (this.inputFinal && !this.lastInputText) {
+          this.inputFinal = false
+          this.onEvent?.(call)
+        } else {
+          this.inputFinal = false
+          this.waitingRelay.push(call)
+          this.relayTimer ??= setTimeout(() => this.releaseRelay(), RELAY_TRANSCRIPT_TIMEOUT_MS)
+          this.waitForInputToSettle()
         }
       }
     }
     if (msg.toolCallCancellation?.ids?.length) {
-      this.waitingRelay = this.waitingRelay.filter((call) => !msg.toolCallCancellation?.ids?.includes(call.callId))
-      if (!this.waitingRelay.length) this.releaseRelay()
+      const cancelled = new Set(msg.toolCallCancellation.ids)
+      for (const id of cancelled) {
+        this.cancelledCalls.add(id)
+        this.callNames.delete(id)
+      }
+      this.waitingRelay = this.waitingRelay.filter((call) => !cancelled.has(call.callId))
+      if (!this.waitingRelay.length && (this.relayTimer || this.relaySettleTimer)) this.releaseRelay()
+      for (let i = this.callBatches.length - 1; i >= 0; i--) {
+        const batch = this.callBatches[i]!
+        for (const id of cancelled) batch.ids.delete(id)
+        batch.responses = batch.responses.filter((r) => !cancelled.has(r.id))
+        if (batch.ids.size === 0) {
+          this.callBatches.splice(i, 1)
+        } else if (batch.responses.length >= batch.ids.size) {
+          this.callBatches.splice(i, 1)
+          this.flushToolResponses(batch.responses)
+        }
+      }
     }
   }
 
@@ -538,16 +563,29 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     }
   }
 
-  sendToolResult(callId: string, result: unknown): void {
-    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
+  private flushToolResponses(functionResponses: Array<{ id: string; name?: string; response: { output: unknown } }>): void {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN || !functionResponses.length) return
     this.resetIdleTimer()
-    this.ws.send(
-      JSON.stringify({
-        toolResponse: {
-          functionResponses: [{ id: callId, response: { output: result } }]
-        }
-      })
-    )
+    this.ws.send(JSON.stringify({ toolResponse: { functionResponses } }))
+  }
+
+  sendToolResult(callId: string, result: unknown): void {
+    if (this.cancelledCalls.delete(callId)) return
+    const name = this.callNames.get(callId)
+    this.callNames.delete(callId)
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    const entry = { id: callId, ...(name ? { name } : {}), response: { output: result } }
+    const batchIdx = this.callBatches.findIndex((b) => b.ids.has(callId))
+    if (batchIdx >= 0) {
+      const batch = this.callBatches[batchIdx]!
+      batch.responses.push(entry)
+      if (batch.responses.length >= batch.ids.size) {
+        this.callBatches.splice(batchIdx, 1)
+        this.flushToolResponses(batch.responses)
+      }
+      return
+    }
+    this.flushToolResponses([entry])
   }
 
   // quiet: added to what Eco knows without a turn of its own (turnComplete false, as the history sent at the
@@ -606,6 +644,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
   private cleanup(): void {
     this.closed = true
+    this.cancelledCalls.clear()
+    this.callNames.clear()
+    this.callBatches = []
     if (this.idleTimer) {
       clearTimeout(this.idleTimer)
       this.idleTimer = null

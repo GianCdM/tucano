@@ -736,6 +736,13 @@ export interface InviteInfo {
 export const personScope = (personId: string): string => `person:${personId}`
 export const scopePerson = (scope: string): string | undefined => (scope.startsWith('person:') ? scope.slice('person:'.length) : undefined)
 
+export interface VoiceRelayBrief {
+  intent?: string
+  conversationId?: string
+  threadId?: string
+  context?: string
+}
+
 export interface Message {
   id: string
   conversationId: string
@@ -759,6 +766,7 @@ export interface Message {
   voiceSessionId?: string // messages spoken during a live voice call (grouped in a collapsible block in the UI)
   voiceSessionEndedAt?: number // kept on the last recorded turn when the core hears the call end
   voiceRelayFrom?: string // source conversation of a request forwarded by Eco to Tuca
+  voiceRelayBrief?: VoiceRelayBrief // hidden structured form from Curió accompanying a voice relay (never shown in chat)
   voiceRequest?: { conversationId: string; messageId: string } // Tuca request sent from this transcript turn
 }
 

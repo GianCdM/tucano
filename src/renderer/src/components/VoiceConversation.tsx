@@ -71,10 +71,44 @@ export function waitingNote(p: PendingAgentRun, started: boolean, now: number): 
   return null
 }
 
-// Before a handoff, give the agent time to start and let Eco give the 2-minute heads-up.
-// A confirmed relay uses the normal silence limit, while its final reply can still arrive in the call.
+// Keep the extended 3-minute silence limit while any request is still open, including delegated relays,
+// so the call stays alive to announce the final result without blocking ongoing reading tools.
 export const VOICE_REQUEST_IDLE_MS = 180_000
+export const hasOpenVoiceRequest = (pending: readonly PendingAgentRun[]): boolean => pending.length > 0
 export const idleLimitMs = (baseMs: number, open: boolean): number => (open ? Math.max(baseMs, VOICE_REQUEST_IDLE_MS) : baseMs)
+
+// Wait for a natural pause after the person finishes speaking before injecting a spoken result note,
+// so incoming results never cut the person off mid-sentence or collide with an in-flight tool turn.
+export const NATURAL_PAUSE_MS = 900
+export const REPLY_GRACE_MS = 4_000
+
+export interface NaturalPauseInput {
+  state: RealtimeState
+  userSpeaking: boolean
+  typing: boolean
+  inFlightTools: number
+  hasLiveInput: boolean
+  waitingForReply: boolean
+  lastUserSpeechEndedAt: number
+  lastFinalUserAt: number
+  now: number
+}
+
+export function canDeliverVoiceNote(input: NaturalPauseInput): { ready: boolean; waitMs: number } {
+  if (input.state !== 'listening') return { ready: false, waitMs: 0 }
+  if (input.userSpeaking || input.typing || input.inFlightTools > 0 || input.hasLiveInput) {
+    return { ready: false, waitMs: 0 }
+  }
+  if (input.lastUserSpeechEndedAt > 0) {
+    const elapsed = input.now - input.lastUserSpeechEndedAt
+    if (elapsed < NATURAL_PAUSE_MS) return { ready: false, waitMs: NATURAL_PAUSE_MS - elapsed }
+  }
+  if (input.waitingForReply) {
+    const elapsed = input.now - input.lastFinalUserAt
+    if (elapsed < REPLY_GRACE_MS) return { ready: false, waitMs: REPLY_GRACE_MS - elapsed }
+  }
+  return { ready: true, waitMs: 0 }
+}
 
 // Where the work a request set off stands (src/shared/work-view.ts, as its card shows it), or nothing
 // while no reply of it is here.
@@ -256,6 +290,8 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const speakingRef = useRef(false)
   const [items, setItems] = useState<TranscriptItem[]>([])
   const [pendingRuns, setPendingRuns] = useState<PendingAgentRun[]>([])
+  const [inFlightTools, setInFlightTools] = useState(0)
+  const [pauseTick, setPauseTick] = useState(0)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [sessionId, setSessionId] = useState('')
 
@@ -267,6 +303,9 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const recording = useRef(new Set<Promise<boolean>>())
   const turnOrder = useRef(new VoiceTurnOrder())
   const micTimesInput = useRef(false)
+  const lastUserSpeechEndedAtRef = useRef(0)
+  const lastFinalUserAtRef = useRef(0)
+  const pauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const persistTurn = useCallback((convId: string, role: 'user' | 'assistant', text: string, at: number): void => {
     const saved = realtimeRecordTurn(convId, role, text, sessionIdRef.current, at).then((line) => !!line, () => false)
     const writes = recording.current
@@ -295,8 +334,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const speechTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const stopSpeech = useCallback(() => {
+    const wasSpeaking = speechTimer.current !== null
     if (speechTimer.current !== null) clearTimeout(speechTimer.current)
     speechTimer.current = null
+    if (wasSpeaking) lastUserSpeechEndedAtRef.current = Date.now()
     setUserSpeaking(false)
   }, [])
 
@@ -316,8 +357,11 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const handleEvent = useCallback(
     (ev: RealtimeEvent) => {
       if (ev.type === 'state') {
+        const wasSpeaking = speakingRef.current
         setState(ev.state)
         speakingRef.current = ev.state === 'speaking'
+        // Right after Curió finishes a sentence while the person is quiet, a pending result can follow naturally.
+        if (wasSpeaking && ev.state === 'listening') lastUserSpeechEndedAtRef.current = 0
         if (ev.reason) setReason(ev.reason)
         const cue = stateCue(ev.state, ev.reason, joinedRef.current)
         if (ev.state === 'listening') joinedRef.current = true
@@ -390,7 +434,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         const clean = ev.text.trim()
         if (!clean) return
         if (ev.role === 'assistant') setOutputCaption(clean)
-        else if (ev.final) setInputCaption(activeConvIdRef.current ? undefined : { text: clean, final: true })
+        else if (ev.final) {
+          lastFinalUserAtRef.current = Date.now()
+          setInputCaption(activeConvIdRef.current ? undefined : { text: clean, final: true })
+        }
         setItems((prev) => mergeTranscript(prev, { role: ev.role, text: clean, final: ev.final }, () => nextIdRef.current++))
         const convId = activeConvIdRef.current
         if (ev.final && convId) {
@@ -423,6 +470,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         }
         const transport = transportRef.current
         const sessionId = grantSessionRef.current
+        setInFlightTools((n) => n + 1)
         const dispatch = async () => {
           if (ev.name === 'relay_to_tuca' && !await savedUserTurnRef.current) {
             throw new Error(L('ui.voiceConversation.noRelayTranscript'))
@@ -444,6 +492,9 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
             transport?.sendToolResult(ev.callId, {
               error: err instanceof Error ? err.message : String(err)
             })
+          })
+          .finally(() => {
+            setInFlightTools((n) => Math.max(0, n - 1))
           })
       }
     },
@@ -468,6 +519,9 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     pendingRunsRef.current = []
     notifiedMsgsRef.current.clear()
     activityToldRef.current.clear()
+    lastUserSpeechEndedAtRef.current = 0
+    lastFinalUserAtRef.current = 0
+    setInFlightTools(0)
     setPendingRuns([])
     setError('')
     setReason(undefined)
@@ -530,15 +584,40 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
 
   // Watch store messages for async agent replies dispatched during this voice session.
   useEffect(() => {
-    // Wait until Eco can speak again, so a handoff or final reply does not interrupt its audio.
+    if (pauseTimerRef.current) {
+      clearTimeout(pauseTimerRef.current)
+      pauseTimerRef.current = null
+    }
     if (state !== 'listening' || !pendingRunsRef.current.length) return
+    const now = Date.now()
     const s = getState()
     const nameOf = (id: string): string | undefined => agents.find((a) => a.id === id)?.name
-    const step = checkPending(pendingRunsRef.current, messages, nameOf, Date.now(), notifiedMsgsRef.current, (job) => workOf(s, job)?.state, delegations)
-    for (const note of step.notes) transportRef.current?.injectNote(note)
-    if (step.changed) {
-      pendingRunsRef.current = step.remaining
-      setPendingRuns(step.remaining)
+    const last = items.at(-1)
+    const hasLiveInput = (!!inputCaption && !inputCaption.final) || (last?.role === 'user' && !last.final)
+    const waitingForReply = last?.role === 'user' && last.final
+    const pause = canDeliverVoiceNote({
+      state,
+      userSpeaking,
+      typing,
+      inFlightTools,
+      hasLiveInput,
+      waitingForReply,
+      lastUserSpeechEndedAt: lastUserSpeechEndedAtRef.current,
+      lastFinalUserAt: lastFinalUserAtRef.current,
+      now
+    })
+    if (pause.ready) {
+      const step = checkPending(pendingRunsRef.current, messages, nameOf, now, notifiedMsgsRef.current, (job) => workOf(s, job)?.state, delegations)
+      for (const note of step.notes) transportRef.current?.injectNote(note)
+      if (step.changed) {
+        pendingRunsRef.current = step.remaining
+        setPendingRuns(step.remaining)
+      }
+    } else if (pause.waitMs > 0) {
+      pauseTimerRef.current = setTimeout(() => {
+        pauseTimerRef.current = null
+        setPauseTick((n) => n + 1)
+      }, pause.waitMs)
     }
     const lineOf = (p: PendingAgentRun): string | undefined => {
       const job = (messages[p.conversationId] ?? []).find((m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && (p.relay ? m.run?.job === p.messageId : m.at >= p.dispatchedAt - 2000) && m.run?.job)?.run?.job
@@ -548,10 +627,16 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       const line = workNow(s, w)
       return line.startsWith(who) ? line : `${who}: ${line}`
     }
-    for (const note of activityNotes(pendingRunsRef.current, lineOf, activityToldRef.current, Date.now())) transportRef.current?.injectNote(note, { quiet: true })
-  }, [agents, delegations, messages, state, elapsedSec, pendingRuns]) // elapsedSec: re-checks the waits every second
+    for (const note of activityNotes(pendingRunsRef.current, lineOf, activityToldRef.current, now)) transportRef.current?.injectNote(note, { quiet: true })
+    return () => {
+      if (pauseTimerRef.current) {
+        clearTimeout(pauseTimerRef.current)
+        pauseTimerRef.current = null
+      }
+    }
+  }, [agents, delegations, messages, state, elapsedSec, pendingRuns, userSpeaking, typing, inFlightTools, inputCaption, items, pauseTick]) // elapsedSec: re-checks the waits every second
 
-  const waiting = pendingRuns.some((p) => !p.delegatedTo)
+  const waiting = hasOpenVoiceRequest(pendingRuns)
   useEffect(() => {
     if (state === 'connecting' || state === 'closed') return
     transportRef.current?.setIdleTimeout(idleLimitMs(baseIdleMsRef.current, waiting))

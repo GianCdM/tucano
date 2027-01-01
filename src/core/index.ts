@@ -4,7 +4,7 @@
 import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
-import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, endVoiceConversationTool, localVoiceTimeTool, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
+import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, endVoiceConversationTool, localVoiceTimeTool, runVoiceTool, sanitizeVoiceRelayBrief, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
 import { mentioned } from './context'
 import { agentActivity } from './agent-activity'
 import { basicRealtimeOptions, chosenModel, DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult, type VoiceProviderSettings } from '../shared/realtime'
@@ -4719,7 +4719,7 @@ const api: Handlers = {
       systemPrompt: `${built.systemPrompt}\n\n${clock}`,
       vocabulary,
       recentTurns: built.recentTurns,
-      tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema, useTuca)
+      tools: buildRealtimeTools(useTuca)
     })
     const sessionId = randomUUID()
     for (const [id, call] of voiceCalls) if (now - call.touchedAt >= VOICE_CALL_EXPIRY_MS) voiceCalls.delete(id)
@@ -5810,9 +5810,16 @@ function bg(p: Promise<unknown>, what: string): void {
 // The last line of defense, for one that slipped through: logged, the core goes on.
 process.on('unhandledRejection', (e) => console.error('[core] unhandled rejection', e))
 
-// Use the stored turns of this call. The model chooses when to forward them, but it cannot rewrite them.
-function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolResult {
+// Use the stored turns of this call for the literal message shown in chat; attach Curió's sanitized
+// fixed form privately on the message so Tuca sees intent, referenced IDs, and call context.
+function relayToTuca(
+  call: VoiceCall,
+  args: Record<string, unknown>,
+  resolveConv: (raw: string) => string | undefined,
+  ctx: Ctx
+): RealtimeToolResult {
   if (settings().paused) return { ok: false, error: L('core.runs.agentsArePausedNoOneAnswers') }
+  const answer = args['answer'] === true
   const transcript = call.turns.flatMap((id) => {
     const line = db.message(id)
     return line && people.visibleAt(ctx.person, line) ? [line] : []
@@ -5838,6 +5845,7 @@ function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolRe
   const who = db.agent(tuca.agentId)
   if (!who) return { ok: false, error: L('core.realtime.relayUnavailable') }
 
+  const brief = sanitizeVoiceRelayBrief(args, resolveConv)
   const id = randomUUID()
   call.turns = []
   if (!asked) call.requests.add(id)
@@ -5845,6 +5853,7 @@ function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolRe
     id,
     via: L('core.realtime.viaVoice'),
     voiceRelayFrom: call.conversationId,
+    ...(brief ? { voiceRelayBrief: brief } : {}),
     ...(asked ? { answers: asked.id } : {})
   }), 'realtimeRelayToTuca')
   // The request is written before the runner starts its turn. Update the transcript without
@@ -5866,161 +5875,53 @@ function relayToTuca(call: VoiceCall, answer: boolean, ctx: Ctx): RealtimeToolRe
   }
 }
 
-// Tools run as the person on the call. Only the tool name and outcome go in the log.
+// Tools run as the person on the call, inside core/realtime/voice-tools.ts. Only the tool name and outcome go in the log.
 async function voiceTool({ conversationId, name, args, sessionId }: Params<'realtimeCallTool'>, ctx: Ctx): Promise<RealtimeToolResult> {
-    reach(ctx, conversationId)
-    const call = sessionId ? voiceCalls.get(sessionId) : undefined
-    if (sessionId && (!call || call.personId !== ctx.person.id || call.conversationId !== conversationId)) {
-      return { ok: false, error: L('core.realtime.callExpired') }
-    }
-    if (call) call.touchedAt = Date.now()
-    const useTuca = call?.useTuca ?? (settings().realtime?.useTuca === true)
-    const visibleAgents = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived && a.kind !== 'tuca')
-    const visibleConvs = db.conversations().filter((c) => !c.archived && !people.conversationError(ctx.person, c.id))
-    const norm = (v: string): string => v.trim().toLowerCase().replace(/^[@#]/, '')
+  reach(ctx, conversationId)
+  const call = sessionId ? voiceCalls.get(sessionId) : undefined
+  if (sessionId && (!call || call.personId !== ctx.person.id || call.conversationId !== conversationId)) {
+    return { ok: false, error: L('core.realtime.callExpired') }
+  }
+  if (call) call.touchedAt = Date.now()
+  const useTuca = call?.useTuca ?? (settings().realtime?.useTuca === true)
+  const visibleAgents = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived && a.kind !== 'tuca')
 
-    const resolveTarget = (
-      raw: string
-    ): { conversationId: string; targetName: string; agentId?: string } | null => {
-      const q = norm(raw)
-      if (!q) return null
-      if (q === REALTIME_CONVERSATION_NAME || raw === conversationId) {
-        const current = db.conversation(conversationId)
-        return { conversationId, targetName: current?.label || current?.name || L('core.realtime.conversationTitle') }
-      }
-      const byId = visibleConvs.find((c) => c.id === raw.trim())
-      if (byId) {
-        const dmAgent = byId.kind === 'dm' ? visibleAgents.find((a) => a.id === byId.name) : undefined
-        return {
-          conversationId: byId.id,
-          targetName: dmAgent ? dmAgent.name : `#${byId.name}`,
-          ...(dmAgent ? { agentId: dmAgent.id } : {})
+  try {
+    return await runVoiceTool(
+      { conversationId, name, args, useTuca },
+      {
+        db,
+        people,
+        person: ctx.person,
+        visibleAgents,
+        dmFor: (agentId) => dmFor(ctx, agentId),
+        searchGate,
+        answerDecision: (messageId, index, answer) => runner.answerDecision(messageId, index, answer, ctx.person),
+        submitDecisions: async (messageId) => {
+          const r = await runner.submitDecisions(messageId, ctx.person)
+          usageAction(ctx.person.id, 'answer', usagePlaceOfMessage(messageId))
+          return r
+        },
+        cancelQuestion: (messageId) => runner.cancelQuestion(messageId, ctx.person),
+        sendMessage: (targetConvId, text, messageId) => {
+          bg(
+            runner.send(targetConvId, text, [], undefined, ctx.person.id, {
+              id: messageId,
+              via: L('core.realtime.viaVoice')
+            }),
+            'realtimeSendMessage'
+          )
+        },
+        relayToTuca: (toolArgs, resolveConv) => {
+          if (!call) return { ok: false, error: L('core.realtime.callExpired') }
+          return relayToTuca(call, toolArgs, resolveConv, ctx)
         }
       }
-      const byChan = visibleConvs.find((c) => c.kind === 'channel' && norm(c.name) === q)
-      if (byChan) return { conversationId: byChan.id, targetName: `#${byChan.name}` }
-      const byAgent = visibleAgents.find((a) => a.id === raw.trim() || norm(a.handle) === q || norm(a.name) === q)
-      if (byAgent) {
-        const dmId = dmFor(ctx, byAgent.id)
-        return { conversationId: dmId, targetName: byAgent.name, agentId: byAgent.id }
-      }
-      return null
-    }
-
-    try {
-      if (name === 'relay_to_tuca' && call?.useTuca) return relayToTuca(call, args['answer'] === true, ctx)
-      if (useTuca && name !== 'agent_activity') return { ok: false, error: L('core.realtime.toolUnavailable') }
-      // Reading and answering go through the MCP's own tools, as the person, in their short form for a call:
-      // two versions of the same rules had left the call's behind (no questions, no cards, threads cut).
-      if ((VOICE_MCP_TOOLS as readonly string[]).includes(name)) {
-        const r = await mcpDoor.callTool(name, args, voiceCaller(ctx))
-        const said = r.content.map((c) => c.text).join('\n')
-        return r.isError ? { ok: false, error: said } : { ok: true, output: { result: said } }
-      }
-      if (name === 'agent_activity') {
-        // Asked when the person wants to know, never sent each turn: it would fill the call's context.
-        const ref = typeof args['agent'] === 'string' ? args['agent'].trim() : ''
-        const one = ref ? visibleAgents.find((a) => a.id === ref || norm(a.handle) === norm(ref) || norm(a.name) === norm(ref)) : undefined
-        if (ref && !one) return { ok: false, error: `No agent ${ref} that this person can see.` }
-        const now = Date.now()
-        const ago = (t: number): string => `${Math.max(0, Math.round((now - t) / 60_000))} min ago`
-        const seen = agentActivity(
-          {
-            agents: visibleAgents,
-            messages: db.messages(),
-            conversation: (id) => db.conversation(id, ctx.person.id),
-            message: (id) => db.message(id),
-            canSee: (id) => !people.conversationError(ctx.person, id)
-          },
-          one ? [one.id] : undefined
-        ).map((a) => ({
-          agent: `${a.name} (@${a.handle})`,
-          activity: a.items.map((i) => ({
-            state: i.state,
-            ...(i.request ? { request: i.request } : {}),
-            where: i.inThread ? `${i.place} (thread)` : i.place,
-            started: ago(i.startedAt),
-            ...(i.step ? { step: i.step } : {}),
-            ...(i.result ? { result: i.result } : {}),
-            ...(i.endedAt ? { ended: ago(i.endedAt) } : {})
-          }))
-        }))
-        if (one) return { ok: true, output: seen[0]!.activity.length ? seen[0] : { ...seen[0], note: 'Nothing seen for this agent: say you do not know.' } }
-        const busy = seen.filter((a) => a.activity.some((i) => i.state !== 'idle' && i.state !== 'failed'))
-        return { ok: true, output: { busy, not_working: seen.filter((a) => !busy.includes(a)).map((a) => a.agent) } }
-      }
-
-      if (name === 'send_message') {
-        const to = typeof args['to'] === 'string' ? args['to'] : ''
-        let text = typeof args['text'] === 'string' ? args['text'].trim() : ''
-        if (!text) return { ok: false, error: 'Message text is required.' }
-        const target = resolveTarget(to)
-        if (!target) return { ok: false, error: `Agent or channel not found: ${to}` }
-        const targetConv = db.conversation(target.conversationId)
-        if (db.conversationOwner(target.conversationId)?.archived) {
-          return { ok: false, error: 'Target conversation is archived.' }
-        }
-        // In a channel no one answers a message that names no agent (with more than one person, the
-        // router stays out), so a request sent there without one went unanswered and Eco waited forever.
-        // The tool makes the call explicit: who answers is named here, or nothing is sent.
-        let called: Agent[] = target.agentId ? visibleAgents.filter((a) => a.id === target.agentId) : []
-        if (!target.agentId && targetConv?.kind === 'channel') {
-          const members = visibleAgents.filter((a) => targetConv.members.includes(a.id))
-          const roster = members.map((a) => `${a.name} (@${a.handle})`).join(', ')
-          if (!members.length) return { ok: false, error: `No message sent: ${target.targetName} has no agents to answer it.` }
-          const asked = Array.isArray(args['agents']) ? args['agents'].filter((v): v is string => typeof v === 'string' && !!v.trim()) : []
-          const unknown = asked.filter((raw) => !members.some((a) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
-          if (unknown.length) {
-            return { ok: false, error: `No message sent: ${unknown.join(', ')} is not in ${target.targetName}. Its agents: ${roster}.` }
-          }
-          called = members.filter((a) => asked.some((raw) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
-          for (const a of mentioned(text, members)) if (!called.includes(a)) called.push(a)
-          if (!called.length) {
-            return {
-              ok: false,
-              error: `No message sent: in ${target.targetName} an agent answers only when named, and none was. Its agents: ${roster}. Use the one the person named; otherwise pick by subject or ask the person, then call send_message again with agents.`
-            }
-          }
-          const missing = called.filter((a) => !mentioned(text, [a]).length)
-          if (missing.length) text = `${missing.map((a) => `@${a.handle}`).join(' ')} ${text}`
-        }
-        const messageId = randomUUID()
-        bg(
-          runner.send(target.conversationId, text, [], undefined, ctx.person.id, {
-            id: messageId,
-            via: L('core.realtime.viaVoice')
-          }),
-          'realtimeSendMessage'
-        )
-        const dispatched = called.length
-          ? called.map((a) => ({ messageId, conversationId: target.conversationId, targetName: target.targetName, agentId: a.id, agentName: a.name }))
-          : [{ messageId, conversationId: target.conversationId, targetName: target.targetName }]
-        return {
-          ok: true,
-          output: {
-            status: 'dispatched',
-            messageId,
-            conversationId: target.conversationId,
-            target: target.targetName,
-            ...(called.length ? { called: called.map((a) => a.name) } : {})
-          },
-          dispatched
-        }
-      }
-
-      return { ok: false, error: `Unknown tool: ${name}` }
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
-    }
+    )
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
 }
-
-// The MCP door as seen from a voice call: the person on it, at the level of talking (no setting up the team), with
-// "pela voz" on what it records, and the short answers of a call.
-const voiceCaller = (ctx: Ctx): McpCaller => ({
-  person: { id: ctx.person.id, name: ctx.person.name, role: ctx.person.role },
-  key: { id: `voice:${ctx.person.id}`, name: L('core.realtime.viaVoice'), level: 'talk', createdAt: 0 },
-  surface: 'voice'
-})
 
 // ---------- MCP for the person's harnesses (src/core/mcp.ts) ----------
 

@@ -19,7 +19,9 @@ import type { RealtimeProvider } from './provider'
 export { buildRealtimeContext, requestState, selectRecentTurns, type VoiceRequest } from './context'
 export { geminiProvider } from './gemini'
 export { openaiProvider } from './openai'
-export { buildRealtimeTools, endVoiceConversationTool, localVoiceTimeTool, VOICE_MCP_TOOLS } from './tools'
+export { formatVoiceRelayBrief, sanitizeVoiceRelayBrief } from './relay'
+export { buildRealtimeTools, endVoiceConversationTool, localVoiceTimeTool } from './tools'
+export { cleanTextForVoice, runVoiceTool, type VoiceToolsDeps } from './voice-tools'
 export type { FetchLike, MintSessionInput, RealtimeProvider } from './provider'
 
 const PROVIDERS: Partial<Record<RealtimeProviderId, RealtimeProvider>> = {

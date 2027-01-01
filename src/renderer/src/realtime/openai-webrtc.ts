@@ -90,6 +90,9 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   private playbackResponseId: string | undefined
   private responding = false // a response is being generated: a new response.create would be refused
   private responseWanted = false
+  private userSpeaking = false
+  private callGen = 0
+  private callGens = new Map<string, number>()
   private openCalls = new Set<string>()
   private heard = new Map<string, string>() // the person's line so far, by item
   private said = new Map<string, string>() // Eco's line so far, by item
@@ -237,13 +240,17 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     }
     switch (ev.type) {
       case 'input_audio_buffer.speech_started':
+        this.userSpeaking = true
+        this.callGen++
         this.resetIdleTimer()
         this.onEvent?.({ type: 'speech-start', role: 'user', at: Date.now(), turnId: ev.item_id })
         return
       case 'input_audio_buffer.speech_stopped':
+        this.userSpeaking = false
         this.resetIdleTimer()
         return
       case 'input_audio_buffer.committed':
+        this.userSpeaking = false
         if (ev.item_id) {
           this.onEvent?.({ type: 'speech-start', role: 'user', at: Date.now(), turnId: ev.item_id })
           if (!this.unheard.size) this.transcriptFailed = false
@@ -302,6 +309,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
       case 'response.function_call_arguments.done': {
         this.resetIdleTimer()
         if (!ev.call_id || !ev.name) return
+        if (this.openCalls.has(ev.call_id)) return
         let args: Record<string, unknown> = {}
         try {
           const parsed: unknown = JSON.parse(ev.arguments || '{}')
@@ -310,6 +318,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
           // a call with arguments that don't parse runs with none; the tool says what's missing
         }
         this.openCalls.add(ev.call_id)
+        this.callGens.set(ev.call_id, this.callGen)
         const call: RealtimeEvent = { type: 'tool_call', callId: ev.call_id, name: ev.name, args }
         if (ev.name === 'relay_to_tuca' && this.unheard.size > 0) this.hold(call, HOLD_RELAY_MS)
         else this.deliver(call)
@@ -448,6 +457,9 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     this.resetIdleTimer()
     this.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify(result ?? null) } })
     this.openCalls.delete(callId)
+    const gen = this.callGens.get(callId)
+    this.callGens.delete(callId)
+    if (this.userSpeaking || (gen !== undefined && gen !== this.callGen)) return
     this.requestResponse()
   }
 
@@ -517,6 +529,8 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     if (this.levelTimer) clearInterval(this.levelTimer)
     this.levelTimer = null
     this.speaking = false
+    this.userSpeaking = false
+    this.callGens.clear()
     this.openCalls.clear()
     this.stream?.getTracks().forEach((t) => t.stop())
     this.stream = null

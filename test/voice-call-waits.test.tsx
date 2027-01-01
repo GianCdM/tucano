@@ -16,7 +16,7 @@ vi.mock('../src/renderer/src/store', () => ({
 }))
 vi.mock('../src/renderer/src/voice', () => ({ canRecord: () => true }))
 
-import { activityNotes, AGENT_SLOW_MS, askedNote, checkPending, idleLimitMs, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
+import { activityNotes, AGENT_SLOW_MS, askedNote, canDeliverVoiceNote, checkPending, hasOpenVoiceRequest, idleLimitMs, NATURAL_PAUSE_MS, REPLY_GRACE_MS, VOICE_REQUEST_IDLE_MS, type PendingAgentRun } from '../src/renderer/src/components/VoiceConversation'
 import type { RealtimeEvent } from '../src/renderer/src/realtime/transport'
 import { GeminiWebSocketTransport, setupError } from '../src/renderer/src/realtime/gemini-ws'
 import type { Delegation, Message } from '../src/shared/types'
@@ -274,5 +274,95 @@ describe('what Eco hears of the work going on', () => {
     const [note] = activityNotes([p], () => 'Nina: Ler a planilha', new Map(), 0)
     expect(note).toMatch(/^\[Activity now\]/)
     expect(note).toContain('do not reply')
+  })
+})
+
+describe('delegated waits and natural pause delivery', () => {
+  it('keeps the 3-minute silence limit while any request is open, including delegated relays', () => {
+    const delegated: PendingAgentRun = {
+      messageId: 'req',
+      conversationId: 'dm-tuca',
+      targetName: 'Tuca',
+      agentId: 'tuca',
+      agentName: 'Tuca',
+      relay: true,
+      delegatedTo: 'Edu',
+      dispatchedAt: 1_000
+    }
+    expect(hasOpenVoiceRequest([])).toBe(false)
+    expect(hasOpenVoiceRequest([delegated])).toBe(true)
+    expect(idleLimitMs(60_000, hasOpenVoiceRequest([delegated]))).toBe(VOICE_REQUEST_IDLE_MS)
+  })
+
+  it('waits for a natural pause before delivering spoken results so it never cuts the user mid-sentence', () => {
+    const base = {
+      state: 'listening' as const,
+      userSpeaking: false,
+      typing: false,
+      inFlightTools: 0,
+      hasLiveInput: false,
+      waitingForReply: false,
+      lastUserSpeechEndedAt: 0,
+      lastFinalUserAt: 0,
+      now: 10_000
+    }
+    expect(canDeliverVoiceNote(base)).toEqual({ ready: true, waitMs: 0 })
+    expect(canDeliverVoiceNote({ ...base, state: 'speaking' }).ready).toBe(false)
+    expect(canDeliverVoiceNote({ ...base, userSpeaking: true }).ready).toBe(false)
+    expect(canDeliverVoiceNote({ ...base, typing: true }).ready).toBe(false)
+    expect(canDeliverVoiceNote({ ...base, inFlightTools: 1 }).ready).toBe(false)
+    expect(canDeliverVoiceNote({ ...base, hasLiveInput: true }).ready).toBe(false)
+
+    // Right after user speech stops (brief breath), wait for NATURAL_PAUSE_MS.
+    const breath = canDeliverVoiceNote({ ...base, lastUserSpeechEndedAt: 9_600, now: 10_000 })
+    expect(breath.ready).toBe(false)
+    expect(breath.waitMs).toBe(NATURAL_PAUSE_MS - 400)
+    expect(canDeliverVoiceNote({ ...base, lastUserSpeechEndedAt: 9_000, now: 10_000 })).toEqual({ ready: true, waitMs: 0 })
+
+    // If user just finished a sentence and Curió is about to reply, hold briefly until reply starts or grace elapses.
+    const grace = canDeliverVoiceNote({ ...base, waitingForReply: true, lastFinalUserAt: 8_500, now: 10_000 })
+    expect(grace.ready).toBe(false)
+    expect(grace.waitMs).toBe(REPLY_GRACE_MS - 1_500)
+    expect(canDeliverVoiceNote({ ...base, waitingForReply: true, lastFinalUserAt: 5_000, now: 10_000 })).toEqual({ ready: true, waitMs: 0 })
+  })
+
+  it('drops cancelled Gemini tool calls and batches parallel calls with function names', () => {
+    const { t, inner, sent } = liveTransport(60_000)
+    const events: RealtimeEvent[] = []
+    inner.onEvent = (e) => events.push(e)
+
+    // Two parallel calls arrive in one toolCall message.
+    inner.handleServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'c1', name: 'get_state', args: {} },
+          { id: 'c2', name: 'agent_activity', args: {} }
+        ]
+      }
+    })
+    expect(events.filter((e) => e.type === 'tool_call')).toHaveLength(2)
+
+    // First resolves: waits for second in the batch.
+    t.sendToolResult('c1', { counts: { pending_questions: 0 } })
+    expect(sent).toHaveLength(0)
+
+    // Second resolves: sends ONE batched toolResponse including function names.
+    t.sendToolResult('c2', { busy: [] })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toEqual({
+      toolResponse: {
+        functionResponses: [
+          { id: 'c1', name: 'get_state', response: { output: { counts: { pending_questions: 0 } } } },
+          { id: 'c2', name: 'agent_activity', response: { output: { busy: [] } } }
+        ]
+      }
+    })
+
+    // Cancelled tool call on barge-in must not send a stale toolResponse later.
+    inner.handleServerMessage({ toolCall: { functionCalls: [{ id: 'c3', name: 'read_conversation', args: {} }] } })
+    inner.handleServerMessage({ toolCallCancellation: { ids: ['c3'] } })
+    t.sendToolResult('c3', { messages: [] })
+    expect(sent).toHaveLength(1)
+    t.setIdleTimeout(0)
   })
 })

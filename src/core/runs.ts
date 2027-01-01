@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { L, locale } from '../shared/lang'
-import { MAX_SPOKEN_LENGTH, VOICE_REPLY, voiceReplyTool } from './realtime/relay'
+import { formatVoiceRelayBrief, MAX_SPOKEN_LENGTH, VOICE_REPLY, voiceReplyTool } from './realtime/relay'
 import { monthlyCeiling } from '../shared/limits'
 import { friendly, toolLabel } from '../shared/errors'
 import { NODE_APPROVED, NODE_BASH } from './node-server'
@@ -859,7 +859,7 @@ export class Runner {
   // `answers`: the question this answers, from the inbox or the decisions card (its asker answers,
   // wherever the person writes from). The caller checked that they may answer it.
   // `id`: the message's, chosen by the caller (src/core/mcp.ts waits on its replies); `via`: a harness sent it over MCP.
-  async send(conversationId: string, text: string, images: ImageUpload[] = [], threadId?: string, by?: string, opts: { answers?: string; files?: FileUpload[]; id?: string; via?: string; voiceRelayFrom?: string; mode?: 'steer'; steerTo?: string; again?: { id: string; before: string } } = {}): Promise<void> {
+  async send(conversationId: string, text: string, images: ImageUpload[] = [], threadId?: string, by?: string, opts: { answers?: string; files?: FileUpload[]; id?: string; via?: string; voiceRelayFrom?: string; voiceRelayBrief?: Message['voiceRelayBrief']; mode?: 'steer'; steerTo?: string; again?: { id: string; before: string } } = {}): Promise<void> {
     const { db, emit } = this.deps
     const conv = db.conversation(conversationId)
     // "/objetivo …" from before: every message now runs until it's done, so it reads as the message itself.
@@ -927,7 +927,7 @@ export class Runner {
       return
     }
 
-    const mine: Message = edited ?? { id: opts.id ?? randomUUID(), conversationId, author: { kind: 'person', id: writer.id }, text: body, at: Date.now(), ...(thread ? { threadId: thread } : {}), ...(opts.via ? { via: opts.via } : {}), ...(opts.voiceRelayFrom ? { voiceRelayFrom: opts.voiceRelayFrom } : {}) }
+    const mine: Message = edited ?? { id: opts.id ?? randomUUID(), conversationId, author: { kind: 'person', id: writer.id }, text: body, at: Date.now(), ...(thread ? { threadId: thread } : {}), ...(opts.via ? { via: opts.via } : {}), ...(opts.voiceRelayFrom ? { voiceRelayFrom: opts.voiceRelayFrom } : {}), ...(opts.voiceRelayBrief ? { voiceRelayBrief: opts.voiceRelayBrief } : {}) }
     // An answer goes in the thread of what it answers. A message of mine outside one opens it
     // only where the conversation answers in threads; elsewhere the answers follow in the conversation.
     // With more than one person a call opens its thread too, but an answer to a question asked outside one
@@ -4954,7 +4954,13 @@ ${note}`,
           text: snip(m.text, 400)
         }))
     ].join('\n') : ''
-    const live = [liveContext(promptOpts), sourceContext].filter(Boolean).join('\n\n')
+    const voiceRelayBrief = voiceRelayFrom ? ((replyTo ? db.message(replyTo)?.voiceRelayBrief : undefined) ?? db.message(jobId)?.voiceRelayBrief) : undefined
+    const voiceBriefConv = voiceRelayBrief?.conversationId ? db.conversation(voiceRelayBrief.conversationId) : undefined
+    const voiceBriefLabel = voiceBriefConv && !voiceBriefConv.archived && requester.id && sees.canSeeConversation(requester, voiceBriefConv)
+      ? (voiceBriefConv.kind === 'dm' ? db.agent(voiceBriefConv.name)?.name ?? voiceBriefConv.name : `#${voiceBriefConv.name}`)
+      : undefined
+    const relayBriefContext = voiceRelayBrief ? formatVoiceRelayBrief(voiceRelayBrief, voiceBriefLabel) : ''
+    const live = [liveContext(promptOpts), sourceContext, relayBriefContext].filter(Boolean).join('\n\n')
     // Not kept on the run: it is written again from the steps on each try.
     const told = ran.length
       ? [task, L('core.runs.yourLastTryFailedPartWay'), `${L('core.runs.stepsYouTook')}:\n${stepList(ran)}`].filter(Boolean).join('\n\n')

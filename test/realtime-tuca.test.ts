@@ -70,12 +70,23 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   const grant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: source })
   const { conversationId, sessionId } = grant
   expect(sessionId).toBeTruthy()
-  expect(grant.tools.map((t) => t.name)).toEqual(['relay_to_tuca', 'agent_activity', 'get_local_time', 'end_conversation'])
+  expect(grant.tools.map((t) => t.name)).toEqual([
+    'relay_to_tuca',
+    'list_conversations',
+    'get_state',
+    'read_conversation',
+    'read_message',
+    'search_messages',
+    'answer_question',
+    'agent_activity',
+    'get_local_time',
+    'end_conversation'
+  ])
   expect(grant.systemPrompt).not.toContain('send_message')
   const tool = (name: string, args = {}, call = sessionId) => client.call<RealtimeToolResult>('realtimeCallTool', { conversationId, name, args, sessionId: call })
   const line = (text: string, role = 'user', call = sessionId) => client.call<{ id: string }>('realtimeRecordTurn', { conversationId, role, text, sessionId: call })
 
-  expect((await tool('read_conversation')).ok).toBe(false)
+  expect((await tool('read_conversation')).ok).toBe(true)
   expect((await tool('send_message')).ok).toBe(false)
   expect((await tool('relay_to_tuca')).ok).toBe(false)
   const other = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: source })
@@ -145,7 +156,8 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   expect(fixture.ordinarySystem).not.toMatch(/palavras exatas da pessoa|person’s exact words/)
   expect(fixture.ordinarySystem).not.toMatch(/Este pedido veio de uma chamada por voz|This request came from a voice call/)
   await client.call('realtimeConfigure', { useTuca: false })
-  expect((await tool('read_conversation')).ok).toBe(false)
+  // An existing call keeps its mode (relay_to_tuca still available, send_message still blocked) even if settings change mid-call.
+  expect((await tool('send_message', { to: `#geral`, text: 'x' })).ok).toBe(false)
   const direct = await client.call<RealtimeSessionGrant>('realtimeStart', {})
   expect(direct.tools.map((t) => t.name)).toContain('send_message')
   expect(direct.tools.map((t) => t.name)).not.toContain('relay_to_tuca')

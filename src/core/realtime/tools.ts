@@ -1,52 +1,124 @@
-// The tools of a live voice call. Reading and answering are the MCP's own (core/mcp.ts), called as the person
-// in their short form for a call: the call takes their parameters as they are, its own words for what each is
-// for. What only a call has stays here: sending without waiting (the screen follows the request), what an agent
-// is on now, and hanging up.
+// Independent tool declarations for Curió live voice calls (Gemini Live & OpenAI Realtime).
+// Every schema uses flat OpenAPI-subset parameters with no nested objects or unsupported keywords,
+// so both providers consume the exact same declaration without loss.
 import { L } from '../../shared/lang'
 import { VOICE_CLOCK_TOOL } from '../../shared/realtime-clock'
 import type { RealtimeToolDecl } from '../../shared/realtime'
 
-export const VOICE_MCP_TOOLS = ['list_conversations', 'get_state', 'read_conversation', 'answer_question'] as const
-type VoiceMcpTool = (typeof VOICE_MCP_TOOLS)[number]
+export function buildRealtimeTools(useTuca = false): RealtimeToolDecl[] {
+  const handoff: RealtimeToolDecl = useTuca
+    ? {
+        name: 'relay_to_tuca',
+        description: L('core.realtime.tool.relay.description'),
+        parameters: {
+          type: 'object',
+          properties: {
+            intent: { type: 'string', description: L('core.realtime.tool.relay.intent') },
+            conversation_id: { type: 'string', description: L('core.realtime.tool.relay.conversationId') },
+            thread_id: { type: 'string', description: L('core.realtime.tool.relay.threadId') },
+            context: { type: 'string', description: L('core.realtime.tool.relay.context') },
+            answer: { type: 'boolean', description: L('core.realtime.tool.relay.answer') }
+          }
+        }
+      }
+    : {
+        name: 'send_message',
+        description: L('core.realtime.tool.sendMessage.description'),
+        parameters: {
+          type: 'object',
+          properties: {
+            to: { type: 'string', description: L('core.realtime.tool.sendMessage.target') },
+            text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') },
+            agents: { type: 'array', items: { type: 'string' }, description: L('core.realtime.tool.sendMessage.agents') }
+          },
+          required: ['to', 'text']
+        }
+      }
 
-const VOICE_WORDS: Record<VoiceMcpTool, string> = {
-  list_conversations: 'core.realtime.tool.listConversations.description',
-  get_state: 'core.realtime.tool.getState.description',
-  read_conversation: 'core.realtime.tool.readConversation.description',
-  answer_question: 'core.realtime.tool.answerQuestion.description'
-}
-
-// `mcpSchema`: the MCP tool's input schema by name (McpDoor.toolsFor). Each provider's adapter turns it
-// into what its API takes (core/realtime/gemini.ts).
-export function buildRealtimeTools(mcpSchema: (name: string) => Record<string, unknown> | undefined, useTuca = false): RealtimeToolDecl[] {
-  const handoff: RealtimeToolDecl = useTuca ? {
-    name: 'relay_to_tuca',
-    description: L('core.realtime.tool.relay.description'),
-    parameters: {
-      type: 'object',
-      properties: { answer: { type: 'boolean', description: L('core.realtime.tool.relay.answer') } }
-    }
-  } : {
-    name: 'send_message',
-    description: L('core.realtime.tool.sendMessage.description'),
-    parameters: {
-      type: 'object',
-      properties: {
-        to: { type: 'string', description: L('core.realtime.tool.sendMessage.target') },
-        text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') },
-        agents: { type: 'array', items: { type: 'string' }, description: L('core.realtime.tool.sendMessage.agents') }
-      },
-      required: ['to', 'text']
-    }
-  }
-  const reading = useTuca ? [] : VOICE_MCP_TOOLS.map((name) => ({
-    name,
-    description: L(VOICE_WORDS[name]),
-    parameters: mcpSchema(name) ?? { type: 'object', properties: {} }
-  }))
   return [
     handoff,
-    ...reading,
+    {
+      name: 'list_conversations',
+      description: L('core.realtime.tool.listConversations.description'),
+      parameters: {
+        type: 'object',
+        properties: {
+          filter: {
+            type: 'string',
+            enum: ['all', 'unread', 'channels', 'dms'],
+            description: L('core.realtime.tool.listConversations.filter')
+          },
+          query: { type: 'string', description: L('core.realtime.tool.listConversations.query') }
+        }
+      }
+    },
+    {
+      name: 'get_state',
+      description: L('core.realtime.tool.getState.description'),
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['pending', 'team', 'all'],
+            description: L('core.realtime.tool.getState.scope')
+          }
+        }
+      }
+    },
+    {
+      name: 'read_conversation',
+      description: L('core.realtime.tool.readConversation.description'),
+      parameters: {
+        type: 'object',
+        properties: {
+          conversation: { type: 'string', description: L('core.realtime.tool.readConversation.conversation') },
+          thread: { type: 'string', description: L('core.realtime.tool.readConversation.thread') },
+          limit: { type: 'integer', minimum: 1, maximum: 15, description: L('core.realtime.tool.readConversation.limit') },
+          before: { type: 'string', description: L('core.realtime.tool.readConversation.before') }
+        }
+      }
+    },
+    {
+      name: 'read_message',
+      description: L('core.realtime.tool.readMessage.description'),
+      parameters: {
+        type: 'object',
+        properties: {
+          message_id: { type: 'string', description: L('core.realtime.tool.readMessage.messageId') },
+          offset: { type: 'integer', minimum: 0, description: L('core.realtime.tool.readMessage.offset') },
+          max_chars: { type: 'integer', minimum: 200, maximum: 2500, description: L('core.realtime.tool.readMessage.maxChars') }
+        },
+        required: ['message_id']
+      }
+    },
+    {
+      name: 'search_messages',
+      description: L('core.realtime.tool.searchMessages.description'),
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: L('core.realtime.tool.searchMessages.query') },
+          conversation: { type: 'string', description: L('core.realtime.tool.searchMessages.conversation') },
+          limit: { type: 'integer', minimum: 1, maximum: 10, description: L('core.realtime.tool.searchMessages.limit') }
+        },
+        required: ['query']
+      }
+    },
+    {
+      name: 'answer_question',
+      description: L('core.realtime.tool.answerQuestion.description'),
+      parameters: {
+        type: 'object',
+        properties: {
+          message_id: { type: 'string', description: L('core.realtime.tool.answerQuestion.messageId') },
+          choice: { type: 'string', description: L('core.realtime.tool.answerQuestion.choice') },
+          choices: { type: 'array', items: { type: 'string' }, description: L('core.realtime.tool.answerQuestion.choices') },
+          text: { type: 'string', description: L('core.realtime.tool.answerQuestion.text') },
+          skip: { type: 'boolean', description: L('core.realtime.tool.answerQuestion.skip') }
+        }
+      }
+    },
     {
       name: 'agent_activity',
       description: L('core.realtime.tool.agentActivity.description'),

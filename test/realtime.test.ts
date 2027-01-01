@@ -8,13 +8,8 @@ import type { Snapshot } from '../src/shared/rpc'
 import { geminiSchema } from '../src/core/realtime/gemini'
 import { bootCore } from './helpers/core'
 
-// What a tool read through the MCP said: its fenced JSON, as the call gets it.
-type ToolRes = { ok: boolean; error?: string; output?: { result?: string } }
-const said = <T>(r: ToolRes): T => {
-  const t = r.output?.result ?? ''
-  const open = /\nBEGIN CONTENT [0-9a-f]+\n/.exec(t)
-  return JSON.parse(open ? t.slice(open.index + open[0].length, t.lastIndexOf('\nEND CONTENT')) : t) as T
-}
+type ToolRes = { ok: boolean; error?: string; output?: unknown }
+const said = <T>(r: ToolRes): T => r.output as T
 
 const makeAgent = (overrides: Partial<Agent> & { id: string; handle: string; name: string }): Agent => ({
   role: 'Generalist',
@@ -45,19 +40,29 @@ describe('realtime voice helpers', () => {
 
   it('localizes live voice tool descriptions with the active language', () => {
     setLang('pt')
-    expect(buildRealtimeTools(() => undefined)[0]?.description).toContain('Envia')
+    expect(buildRealtimeTools()[0]?.description).toContain('Envia')
     setLang('en')
-    expect(buildRealtimeTools(() => undefined)[0]?.description).toContain('Sends')
+    expect(buildRealtimeTools()[0]?.description).toContain('Sends')
   })
 
-  it("takes the MCP's own parameters for reading and answering, as the Live API takes them", () => {
-    const mcp = { type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } }, additionalProperties: false } } }, required: ['message'], additionalProperties: false }
-    const tools = buildRealtimeTools((n) => (n === 'answer_question' ? mcp : undefined))
-    expect(tools.map((t) => t.name)).toEqual(['send_message', 'list_conversations', 'get_state', 'read_conversation', 'answer_question', 'agent_activity', 'get_local_time', 'end_conversation'])
-    expect(tools.find((t) => t.name === 'answer_question')?.parameters).toBe(mcp)
+  it('builds flat Live-API-safe declarations independently of the MCP', () => {
+    const tools = buildRealtimeTools(false)
+    expect(tools.map((t) => t.name)).toEqual([
+      'send_message',
+      'list_conversations',
+      'get_state',
+      'read_conversation',
+      'read_message',
+      'search_messages',
+      'answer_question',
+      'agent_activity',
+      'get_local_time',
+      'end_conversation'
+    ])
     // The Live API's parameters are an OpenAPI subset: additionalProperties, anywhere, fails the setup.
-    expect(JSON.stringify(geminiSchema(mcp))).not.toContain('additionalProperties')
-    expect(geminiSchema(mcp)).toEqual({ type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } } } } }, required: ['message'] })
+    const dirty = { type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } }, additionalProperties: false } } }, required: ['message'], additionalProperties: false }
+    expect(JSON.stringify(geminiSchema(dirty))).not.toContain('additionalProperties')
+    expect(geminiSchema(dirty)).toEqual({ type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } } } } }, required: ['message'] })
   })
 
   it('formats the local calendar date and time with the requested zone', () => {
@@ -489,12 +494,12 @@ describe('realtime RPC integration in core', () => {
       args: {}
     })
     expect(listed.ok).toBe(true)
-    expect(said<Array<{ name: string }>>(listed).some((c) => c.name === '#pesquisa')).toBe(true)
+    expect(said<{ conversations: Array<{ name: string }> }>(listed).conversations.some((c) => c.name === '#pesquisa')).toBe(true)
 
     const stateRes = await client.call<ToolRes>('realtimeCallTool', {
       conversationId: grant.conversationId,
       name: 'get_state',
-      args: {}
+      args: { scope: 'all' }
     })
     expect(stateRes.ok).toBe(true)
     const state = said<{ channels: Array<{ name: string }>; agents: Array<Record<string, unknown>> }>(stateRes)
@@ -515,7 +520,7 @@ describe('realtime RPC integration in core', () => {
     await vi.waitFor(async () => {
       const again = said<{ messages: Array<{ text: string }> }>(await client.call<ToolRes>('realtimeCallTool', { conversationId: grant.conversationId, name: 'read_conversation', args: { conversation: '#pesquisa' } }))
       const typed = again.messages.find((m) => m.text.startsWith('Escrito no canal'))
-      expect(typed?.text.length).toBe(600) // cut for a call, with its end marked
+      expect(typed?.text.length).toBe(450) // cut for a call, with its end marked
       expect(typed?.text.endsWith('…')).toBe(true)
     })
 

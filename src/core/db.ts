@@ -1032,6 +1032,7 @@ const COLUMNS: [string, string, string][] = [
   ['messages', 'voice_session_id', 'TEXT'],
   ['messages', 'voice_session_ended_at', 'INTEGER'],
   ['messages', 'voice_relay_from', 'TEXT'],
+  ['messages', 'voice_relay_brief', 'TEXT'],
   ['messages', 'voice_request', 'TEXT'],
   // An agent's reserves after the first (Agent.moreReserves), as JSON: [{"modelId", "accountId"?}].
   ['agents', 'more_reserves', 'TEXT'],
@@ -2229,6 +2230,7 @@ export class Db {
       ...(r['voice_session_id'] ? { voiceSessionId: str(r['voice_session_id']) } : {}),
       ...(r['voice_session_ended_at'] != null ? { voiceSessionEndedAt: Number(r['voice_session_ended_at']) } : {}),
       ...(r['voice_relay_from'] ? { voiceRelayFrom: str(r['voice_relay_from']) } : {}),
+      ...(r['voice_relay_brief'] ? { voiceRelayBrief: JSON.parse(str(r['voice_relay_brief'])) as Message['voiceRelayBrief'] } : {}),
       ...(r['voice_request'] ? { voiceRequest: JSON.parse(str(r['voice_request'])) as Message['voiceRequest'] } : {}),
       ...(Number(r['versions'] ?? 1) > 1 ? { version: { n: Number(r['version']), of: Number(r['versions']) } } : {})
     }
@@ -2693,7 +2695,7 @@ export class Db {
     if (this.messageDeleted(m)) return
     this.db
       .prepare(
-        `INSERT INTO messages (id, conversation_id, author_kind, author_id, text, at, run, routine, thread_id, via, stop_job, send_mode, voice_session_id, voice_relay_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO messages (id, conversation_id, author_kind, author_id, text, at, run, routine, thread_id, via, stop_job, send_mode, voice_session_id, voice_relay_from, voice_relay_brief) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET text = excluded.text, run = excluded.run, stop_job = excluded.stop_job, send_mode = excluded.send_mode`
       )
       .run(
@@ -2710,7 +2712,8 @@ export class Db {
         m.stop?.job ?? null,
         m.sendMode ?? null,
         m.voiceSessionId ?? null,
-        m.voiceRelayFrom ?? null
+        m.voiceRelayFrom ?? null,
+        m.voiceRelayBrief ? JSON.stringify(m.voiceRelayBrief) : null
       )
   }
 

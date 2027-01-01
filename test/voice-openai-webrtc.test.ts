@@ -398,4 +398,22 @@ describe('OpenAI call over WebRTC', () => {
     expect(states(d.events).at(-1)).toBe('listening')
     d.t.disconnect()
   })
+
+  it('keeps function_call_output on barge-in without speaking over the user, and ignores duplicate call IDs', async () => {
+    const s = setup()
+    await open(s)
+    s.ch.server({ type: 'response.function_call_arguments.done', call_id: 'c1', name: 'read_conversation', arguments: '{}' })
+    // Duplicate call_id from a realtime model is ignored.
+    s.ch.server({ type: 'response.function_call_arguments.done', call_id: 'c1', name: 'read_conversation', arguments: '{}' })
+    expect(s.events.filter((e) => e.type === 'tool_call')).toHaveLength(1)
+
+    // User starts speaking while the tool is still running (barge-in).
+    s.ch.server({ type: 'input_audio_buffer.speech_started', item_id: 'u-barge' })
+    s.t.sendToolResult('c1', { messages: [] })
+    // Output is still posted so call_id isn't left open, but response.create is suppressed during speech.
+    expect(s.ch.sent).toEqual([
+      { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'c1', output: '{"messages":[]}' } }
+    ])
+    s.t.disconnect()
+  })
 })

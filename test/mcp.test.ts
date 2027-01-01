@@ -215,35 +215,6 @@ describe('the MCP door', () => {
     expect(whole.messages.map((m) => m.id)).toEqual(['ask', ...Array.from({ length: 12 }, (_, i) => `r${i}`)])
   })
 
-  it('reads short for a voice call: who is who and what waits, whole questions, no call lines', async () => {
-    const t = fakeTucano('talk')
-    const decisions: Decision[] = [{ question: 'Qual tempo?', kind: 'single', options: [{ label: '5 min' }, { label: '8 min' }] }]
-    const approval: Approval = { id: 'ap1', hash: 'h', agentId: 'a1', conversationId: 'c1', messageId: 'm1', connectorId: 'computador', connectorName: 'Computador', tool: 'bash', args: { command: 'git push' }, why: 'Publicar', highRisk: true, state: 'pending', createdAt: 1_000_000, expiresAt: 2_000_000, requestedBy: 'p1' }
-    t.snap.inbox = { approvals: [approval], questions: [{ id: 'q1', agentId: 'a1', text: 'Qual tempo?', askedTo: 'p1', requestedBy: 'p1', state: 'open', deadlineAt: 2_000_000, createdAt: 1_000_000, conversationId: 'c1', decisions }] }
-    t.messages.push(
-      { id: 'v1', conversationId: 'c1', author: { kind: 'voice' }, text: 'Fala da chamada', at: 900_000, voiceSessionId: 's1' },
-      { id: 'long', conversationId: 'c1', author: { kind: 'agent', id: 'a1' }, text: 'y'.repeat(900), at: 900_001 },
-      { id: 'q1', conversationId: 'c1', author: { kind: 'agent', id: 'a1' }, text: `${'z'.repeat(900)}`, at: 900_002, run: { status: 'waiting_input', steps: [], questions: decisions } }
-    )
-    const voice = { ...(t.deps.authenticate('tk_good') as McpCaller), surface: 'voice' as const }
-    const out = (r: { content: { text: string }[] }): unknown => t.body(r.content[0]!.text)
-
-    const state = out(await t.door.callTool('get_state', {}, voice)) as Record<string, unknown> & { agents: Record<string, unknown>[]; pending_approvals: Record<string, unknown>[]; pending_questions: Record<string, unknown>[] }
-    expect(Object.keys(state).sort()).toEqual(['agents', 'channels', 'pending_approvals', 'pending_questions'])
-    expect(state.agents).toEqual([{ id: 'a1', name: 'Lia', handle: '@lia', role: '' }])
-    // The approval as the harnesses see it (what it would run, why, who asked, where); deciding stays in the app.
-    expect(state.pending_approvals).toEqual([expect.objectContaining({ id: 'ap1', tool: 'Computador · bash', args: { command: 'git push' }, why: 'Publicar', requested_by: 'Edu', conversation: '#vendas' })])
-    expect(state.pending_questions).toEqual([expect.objectContaining({ id: 'q1', questions: decisions })])
-
-    const read = out(await t.door.callTool('read_conversation', { conversation: '#vendas' }, voice)) as { messages: { id: string; text: string; questions?: Decision[] }[] }
-    expect(read.messages.map((m) => m.id)).toEqual(['long', 'q1'])
-    expect(read.messages[0]!.text).toHaveLength(600)
-    expect(read.messages[1]!.questions).toEqual(decisions) // cut text, whole question
-
-    // Answering by voice is the same answer_question, and still talks only at its level.
-    expect((await t.door.callTool('create_agent', { name: 'X' }, voice)).isError).toBe(true)
-  })
-
   it('recovers a legacy question and its partial answer in state', async () => {
     const t = fakeTucano('read')
     t.snap.inbox = {
