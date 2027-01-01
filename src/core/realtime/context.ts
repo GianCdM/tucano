@@ -95,7 +95,7 @@ export function selectRecentTurns(
 
 const isCallLine = (m: Message): boolean => m.author.kind === 'voice' || (m.author.kind === 'person' && !!m.voiceSessionId)
 
-// Who wrote a message and whom it was for, as Eco reads it: "Gian → Edu".
+// The speaker and recipient of a message in the conversation history.
 export type DescribeMessage = (m: Message) => { from: string; to?: string }
 
 // What was written in this place outside the calls, newest last, each line saying who wrote it and to

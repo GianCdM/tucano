@@ -4766,22 +4766,22 @@ body.is-resizing webview {
 .thread__lead > .msg .msg__reply {
   display: none;
 }
-/* Mine too reads as the thread's heading here: my face and name, no bubble. */
-.thread__lead > .msg--me {
+/* Spoken requests keep the sender's ordinary bubble even as the thread heading. */
+.thread__lead > .msg--me:not(.msg--voice) {
   grid-template-columns: 34px 1fr;
 }
-.thread__lead > .msg--me .msg__gutter {
+.thread__lead > .msg--me:not(.msg--voice) .msg__gutter {
   display: block;
 }
-.thread__lead > .msg--me .msg__head {
+.thread__lead > .msg--me:not(.msg--voice) .msg__head {
   display: flex;
 }
-.thread__lead > .msg--me .msg__body {
+.thread__lead > .msg--me:not(.msg--voice) .msg__body {
   justify-self: stretch;
   max-width: none;
   align-items: stretch;
 }
-.thread__lead > .msg--me .md {
+.thread__lead > .msg--me:not(.msg--voice) .md {
   background: none;
   padding: 0;
   border-radius: 0;
@@ -23957,14 +23957,30 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   }
 }
 
-.voice-message-label {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
+.md:has(> .voice-message-mark) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.35rem;
 }
-.voice-message-label > span:first-child { display: inline-flex; }
-.voice-message-original div { white-space: pre-wrap; }
+.voice-message-mark {
+  display: inline-flex;
+  align-items: center;
+  block-size: 1lh;
+  color: var(--text-2);
+}
+.voice-message-mark ~ * { grid-column: 2; }
+button.voice-message-mark {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.voice-message-mark + * { margin-block-start: 0; }
+.voice-message-original {
+  margin-block-start: 0.5rem;
+  white-space: pre-wrap;
+}
 
 .voice-conv-btn {
   color: var(--text-2);

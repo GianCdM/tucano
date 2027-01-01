@@ -994,11 +994,6 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
   }))
   const attached = useStore((s) => (message.author.kind === 'person' ? attachedTo(s, message.id) : NO_ATTACHED))
   const inDm = useStore((s) => s.conversations.find((c) => c.id === message.conversationId)?.kind === 'dm')
-  const voiceTarget = useStore((s) => {
-    const id = message.voiceRelayBrief?.agentId
-    const dm = inDm && s.conversations.find((c) => c.id === message.conversationId)?.name
-    return id && id !== dm ? agentById(s, id)?.handle : undefined
-  })
   const askedHere = useStore((s) =>
     !message.threadId && message.author.kind === 'person'
       ? s.delegations.filter((d) => d.originConversationId === message.conversationId && d.originThreadId === message.id)
@@ -1020,6 +1015,7 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
   // wrote anyway is in its activity, and the agent speaks when the work comes back.
   const [showAsk, setShowAsk] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [showOriginal, setShowOriginal] = useState(false)
   // (One that carried on in its DM with whoever asked speaks: no answer of its comes back here to say it instead.)
   const handing = message.author.kind === 'agent' && !!message.run?.delegations?.some((d) => !d.private) && message.run.status === 'done' && questionsOf(message.run).length === 0
   // Each request once: a reply saved before follow-ups stopped being listed again may hold one twice.
@@ -1073,19 +1069,21 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
   if (message.author.kind === 'routine') return <RoutineMessage message={message} replies={replies} />
 
   if (message.author.kind === 'voice') return <VoiceMessageRow message={message} />
-  const voice = !message.voiceSessionId && message.voiceRelayBrief?.original ? message.voiceRelayBrief : undefined
-  const voiceLabel = voice ? (
-    <span className="voice-message-label muted small">
-      <span role="img" aria-label={L('ui.voiceConversation.spokenMessage')}><Icon name="waveform" size={14} /></span>
-      {voice.rewrittenBy && <span>{L(voice.rewrittenBy === 'curio' ? 'ui.voiceConversation.rewrittenByCurio' : 'ui.voiceConversation.rewrittenByTuca')}</span>}
-      {voiceTarget && <span className="mention">@{voiceTarget}</span>}
+  const voice = message.author.kind === 'person' && !message.voiceSessionId && message.voiceRelayBrief?.original ? message.voiceRelayBrief : undefined
+  const voiceMark = voice?.rewrittenBy ? (
+    <button type="button" className="voice-message-mark" aria-expanded={showOriginal} aria-label={L('ui.voiceConversation.originalSpeech')} onClick={() => setShowOriginal((open) => !open)}>
+      <Icon name="waveform" size={14} />
+    </button>
+  ) : voice ? (
+    <span className="voice-message-mark" role="img" aria-label={L('ui.voiceConversation.spokenMessage')}>
+      <Icon name="waveform" size={14} />
     </span>
   ) : null
-  const originalSpeech = voice?.rewrittenBy && (
-    <details className="voice-message-original muted small">
-      <summary>{L('ui.voiceConversation.originalSpeech')}</summary>
+  const originalSpeech = showOriginal && voice?.rewrittenBy && (
+    <div className="voice-message-original muted small">
+      <div>{L(voice.rewrittenBy === 'curio' ? 'ui.voiceConversation.rewrittenByCurio' : 'ui.voiceConversation.rewrittenByTuca')}</div>
       <div>{voice.original}</div>
-    </details>
+    </div>
   )
 
   if (leve) {
@@ -1095,7 +1093,7 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
     if (message.author.kind === 'agent' && back && !back.private && back.to === message.author.id && message.conversationId !== back.conversationId) return null
     const words = text ? (
       <div className="md lvm__text">
-        {voiceLabel}
+        {voiceMark}
         {agent && message.run?.status !== 'working' ? (
           <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={AGENT_PLUGINS} components={agentMarkdown}>{wikiLinks(readable(text))}</MessageMarkdown>
         ) : (
@@ -1106,7 +1104,7 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
     ) : null
     if (message.author.kind === 'person' && !other) {
       // "Alguém novo" asks with a lead-in the Tuca reads; the bubble shows only what the person wrote.
-      const own = voice ? text : text.replace(/^(Quero alguém novo no time|I want someone new on the team): /, '')
+      const own = text.replace(/^(Quero alguém novo no time|I want someone new on the team): /, '')
       return (
         <div className="lvm lvm--me" data-id={message.id}>
           {editing && <EditMessage message={message} onDone={() => setEditing(false)} />}
@@ -1114,8 +1112,8 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
             <div className="lvm__bubble">
               <MessageMenu message={message} alone onEdit={() => setEditing(true)} />
               <div className="md lvm__text">
-                {voiceLabel}
-                <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={PLAIN_PLUGINS} components={plainMarkdown}>{wikiLinks(voice ? own : own.charAt(0).toLocaleUpperCase(locale()) + own.slice(1))}</MessageMarkdown>
+                {voiceMark}
+                <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={PLAIN_PLUGINS} components={plainMarkdown}>{wikiLinks(own.charAt(0).toLocaleUpperCase(locale()) + own.slice(1))}</MessageMarkdown>
                 {originalSpeech}
               </div>
             </div>
@@ -1216,7 +1214,7 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
   return (
     <>
     {/* Someone else's message reads like any other voice in the conversation: on the left, with their name. */}
-    <article className={`msg ${agent || ghost ? 'msg--agent' : other ? 'msg--agent msg--person' : 'msg--me'} ${grouped ? 'msg--grouped' : ''} ${threadOpen && !hasTeamReply ? 'is-thread-open' : ''}`} data-id={message.id}>
+    <article className={`msg ${agent || ghost ? 'msg--agent' : other ? 'msg--agent msg--person' : 'msg--me'} ${grouped ? 'msg--grouped' : ''} ${threadOpen && !hasTeamReply ? 'is-thread-open' : ''}${voice ? ' msg--voice' : ''}`} data-id={message.id}>
       <div className="msg__gutter">
         {!grouped &&
           (agent?.deleted ? (
@@ -1282,7 +1280,7 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
           <EditMessage message={message} onDone={() => setEditing(false)} />
         ) : text && quiet && !onCard ? null : text ? (
           <ReadingText fold={fold && message.author.kind === 'agent' && message.run?.status !== 'working'}>
-            {voiceLabel}
+            {voiceMark}
             {agent && message.run?.status !== 'working' ? (
               <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={AGENT_PLUGINS} components={agentMarkdown}>{wikiLinks(readable(text))}</MessageMarkdown>
             ) : (
