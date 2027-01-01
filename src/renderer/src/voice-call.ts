@@ -23,7 +23,7 @@ export interface CallView {
   error: string
   muted: boolean
   typing: boolean
-  level: number // 0..1, the voice heard right now (the person's, or Eco's while it speaks)
+  userSpeaking: boolean
   items: CallLine[]
   waits: CallWait[]
   elapsedSec: number
@@ -88,7 +88,7 @@ export function useCall<T>(pick: (call: CallSnapshot | null) => T): T {
   return useSyncExternalStore(subscribe, read, read)
 }
 
-export type CallPhase = 'connecting' | 'listen' | 'think' | 'speak' | 'wait' | 'type' | 'closed'
+export type CallPhase = 'connecting' | 'listen' | 'talk' | 'think' | 'speak' | 'wait' | 'type' | 'closed'
 
 // What the bar shows now. Thinking: the person's last line is final and Eco hasn't answered it yet.
 export function callPhase(view: CallView | undefined): CallPhase {
@@ -96,6 +96,7 @@ export function callPhase(view: CallView | undefined): CallPhase {
   if (view.state === 'closed') return 'closed'
   if (view.state === 'speaking') return 'speak'
   if (view.typing) return 'type'
+  if (view.userSpeaking && !view.muted) return 'talk'
   const last = view.items.at(-1)
   if (last?.role === 'user' && last.final) return 'think'
   if (last?.role === 'user' && !last.final) return 'listen'

@@ -198,7 +198,7 @@ describe('VoiceConversation UI', () => {
   })
 
   describe('call bar', () => {
-    const view = (over: Partial<CallView> = {}): CallView => ({ state: 'listening', error: '', muted: false, typing: false, level: 0.4, items: [], waits: [], elapsedSec: 134, sessionId: 'vs-1', ...over })
+    const view = (over: Partial<CallView> = {}): CallView => ({ state: 'listening', error: '', muted: false, typing: false, userSpeaking: false, items: [], waits: [], elapsedSec: 134, sessionId: 'vs-1', ...over })
     const controls = { end: vi.fn(), toggleMute: vi.fn(), setTyping: vi.fn(), sendText: vi.fn() }
     const call = (over: Partial<CallView> = {}): void => void publishCall(startCall('c-geral'), view(over), controls)
     afterEach(() => clearCall())
@@ -206,6 +206,8 @@ describe('VoiceConversation UI', () => {
     it('says what the call is doing from its state and lines', () => {
       expect(callPhase(undefined)).toBe('connecting')
       expect(callPhase(view())).toBe('listen')
+      expect(callPhase(view({ userSpeaking: true }))).toBe('talk')
+      expect(callPhase(view({ userSpeaking: true, muted: true }))).toBe('listen')
       expect(callPhase(view({ items: [{ id: 1, role: 'user', text: 'Faz um teste', final: false }] }))).toBe('listen')
       expect(callPhase(view({ items: [{ id: 1, role: 'user', text: 'Faz um teste', final: true }] }))).toBe('think')
       expect(callPhase(view({ state: 'speaking' }))).toBe('speak')
