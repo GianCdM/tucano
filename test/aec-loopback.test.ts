@@ -4,6 +4,9 @@ import { routeThroughWebRtc } from '../src/renderer/src/realtime/aec-loopback'
 // Minimal stand-ins for the browser APIs: a peer pair that "connects" (or never does) and an <audio>.
 class FakePeer {
   static connects = true
+  static earlyCandidates = false
+  remoteDescription: { type: string } | null = null
+  candidates: unknown[] = []
   static all: FakePeer[] = []
   iceConnectionState = 'new'
   closed = false
@@ -20,18 +23,24 @@ class FakePeer {
   async createAnswer() {
     return { type: 'answer', sdp: '' }
   }
-  async setLocalDescription(): Promise<void> {}
+  async setLocalDescription(d: { type: string }): Promise<void> {
+    if (FakePeer.earlyCandidates) this.onicecandidate?.({ candidate: d.type })
+  }
   async setRemoteDescription(d: { type: string }): Promise<void> {
+    this.remoteDescription = d
     if (d.type !== 'offer') return
     // this is the receiving side
     setTimeout(() => {
       this.ontrack?.({ streams: [{ id: 'remote' }], track: {} })
-      if (!FakePeer.connects) return
+      if (!FakePeer.connects || (FakePeer.earlyCandidates && !FakePeer.all.every((p) => p.candidates.length))) return
       this.iceConnectionState = 'connected'
       this.oniceconnectionstatechange?.()
     }, 0)
   }
-  async addIceCandidate(): Promise<void> {}
+  async addIceCandidate(candidate: unknown): Promise<void> {
+    if (!this.remoteDescription) throw new DOMException('Remote description missing', 'InvalidStateError')
+    this.candidates.push(candidate)
+  }
   close(): void {
     this.closed = true
   }
@@ -49,7 +58,7 @@ class FakeAudio {
 }
 
 const makeCtx = () => {
-  const dest = { stream: { getAudioTracks: () => [{ kind: 'audio' }] } }
+  const dest = { stream: { getAudioTracks: () => [{ kind: 'audio', stop: vi.fn() }] } }
   const ctx = { destination: { id: 'speakers' }, createMediaStreamDestination: () => dest }
   const bus = { connect: vi.fn(), disconnect: vi.fn() }
   return { ctx: ctx as unknown as AudioContext, bus: bus as unknown as AudioNode & typeof bus, dest }
@@ -60,6 +69,7 @@ describe('routeThroughWebRtc (echo cancellation for model playback)', () => {
     vi.unstubAllGlobals()
     FakePeer.all = []
     FakePeer.connects = true
+    FakePeer.earlyCandidates = false
   })
 
   it('moves playback from the speakers onto the WebRTC loopback once it plays', async () => {
@@ -74,6 +84,20 @@ describe('routeThroughWebRtc (echo cancellation for model playback)', () => {
     expect(bus.disconnect).toHaveBeenCalledWith(ctx.destination)
     loop?.close()
     expect(FakePeer.all.every((p) => p.closed)).toBe(true)
+  })
+
+  it('keeps candidates that arrive before either remote description is installed', async () => {
+    vi.stubGlobal('RTCPeerConnection', FakePeer)
+    vi.stubGlobal('Audio', FakeAudio)
+    FakePeer.earlyCandidates = true
+    const { ctx, bus, dest } = makeCtx()
+
+    const loop = await routeThroughWebRtc(ctx, bus, 100)
+
+    expect(loop).not.toBeNull()
+    expect(FakePeer.all.map((peer) => peer.candidates)).toEqual([['answer'], ['offer']])
+    expect(bus.connect).toHaveBeenCalledWith(dest)
+    loop?.close()
   })
 
   it('keeps playing straight to the speakers when the loopback never connects', async () => {

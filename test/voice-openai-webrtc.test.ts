@@ -107,18 +107,19 @@ function setup(answer: () => Response = () => new Response('v=0 answer', { statu
   const track = { enabled: true, stopped: false, stop() { this.stopped = true } }
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track], getTracks: () => [track] })) } })
   const posted: { url: string; init?: RequestInit }[] = []
+  const audio = { srcObject: null as unknown, play: vi.fn(async () => {}) }
   const deps: Partial<WebRtcDeps> = {
     fetch: vi.fn(async (url: string, init?: RequestInit) => {
       posted.push({ url, init })
       return answer()
     }),
     peer: () => peer as unknown as RTCPeerConnection,
-    audio: () => ({ srcObject: null, play: () => Promise.resolve() }) as unknown as HTMLAudioElement,
+    audio: () => audio as unknown as HTMLAudioElement,
     audioContext: () => ctx as unknown as AudioContext
   }
   const t = new OpenAIWebRtcTransport(deps)
   const events: RealtimeEvent[] = []
-  return { t, peer, ctx, track, posted, events, ch: peer.channel }
+  return { t, peer, ctx, track, posted, events, audio, ch: peer.channel }
 }
 
 async function open(s: ReturnType<typeof setup>) {
@@ -147,6 +148,24 @@ describe('OpenAI call over WebRTC', () => {
     expect(s.peer.remote).toEqual({ type: 'answer', sdp: 'v=0 answer' })
     expect(s.peer.tracks).toEqual([s.track])
     expect(states(s.events)).toEqual(['connecting', 'listening'])
+    s.t.disconnect()
+  })
+
+  it('plays the incoming WebRTC track directly with echo cancellation and an open mic for barge-in', async () => {
+    const s = setup()
+    await open(s)
+    const remote = { id: 'provider-playback' }
+    s.peer.ontrack?.({ streams: [remote] })
+    s.ch.server({ type: 'output_audio_buffer.started', response_id: 'a1' })
+
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+      audio: expect.objectContaining({ echoCancellation: true })
+    })
+    expect(s.audio.srcObject).toBe(remote)
+    expect(s.audio.play).toHaveBeenCalledOnce()
+    expect(s.track.enabled).toBe(true)
+    s.ch.server({ type: 'input_audio_buffer.speech_started', item_id: 'u1' })
+    expect(s.events).toContainEqual({ type: 'interrupted' })
     s.t.disconnect()
   })
 

@@ -14,6 +14,32 @@ const SPEECH_RMS_THRESHOLD = 0.015
 const RELAY_TRANSCRIPT_TIMEOUT_MS = 8_000
 const RELAY_TRANSCRIPT_SETTLE_MS = 750
 
+// Average native samples into 16 kHz PCM. Keep a partial sample across callbacks
+// so device rates like 44.1 kHz don't lose time at every buffer boundary.
+function captureResampler(sampleRate: number): (input: Float32Array) => Float32Array {
+  let filled = 0
+  let sum = 0
+  return (input) => {
+    if (sampleRate === INPUT_RATE) return input
+    const output = new Float32Array(Math.floor((input.length * INPUT_RATE + filled) / sampleRate))
+    let index = 0
+    for (const sample of input) {
+      let remaining = INPUT_RATE
+      while (remaining > 0) {
+        const weight = Math.min(remaining, sampleRate - filled)
+        filled += weight
+        sum += sample * weight
+        remaining -= weight
+        if (filled === sampleRate) {
+          output[index++] = sum / sampleRate
+          filled = sum = 0
+        }
+      }
+    }
+    return output
+  }
+}
+
 function floatToPcm16Base64(samples: Float32Array): { b64: string; rms: number } {
   const buf = new ArrayBuffer(samples.length * 2)
   const view = new DataView(buf)
@@ -132,8 +158,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       return
     }
     this.stream = stream
-    // Bring the echo-cancelled output path up now, while the person talks, not on the first reply.
-    this.ensureOutput()
+    // Negotiate output in parallel with the socket, before the mic and join tone go live.
+    const outputReady = this.prepareOutput()
 
     const wsUrl = `${grant.url}?access_token=${encodeURIComponent(grant.token)}`
     const ws = new WebSocket(wsUrl)
@@ -180,6 +206,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
         }
 
         if (msg.setupComplete && !this.setupDone) {
+          await outputReady
+          if (this.closed || settled) return
           this.setupDone = true
           if (grant.recentTurns.length > 0) {
             ws.send(
@@ -204,7 +232,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
           return
         }
 
-        this.handleServerMessage(msg)
+        if (this.setupDone) this.handleServerMessage(msg)
       }
 
       ws.onerror = () => {
@@ -232,8 +260,10 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
   private startAudioCapture(): void {
     if (!this.stream || this.closed) return
-    const ctx = new AudioContext({ sampleRate: INPUT_RATE })
+    const ctx = new AudioContext()
+    const resample = captureResampler(ctx.sampleRate)
     this.inCtx = ctx
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
     const source = ctx.createMediaStreamSource(this.stream)
     this.source = source
     // ScriptProcessor avoids loading a separate worklet file under the app's restricted CSP.
@@ -244,7 +274,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return
       if (this.muted) return
       const data = e.inputBuffer.getChannelData(0)
-      const { b64, rms } = floatToPcm16Base64(data)
+      const { b64, rms } = floatToPcm16Base64(resample(data))
       if (rms >= SPEECH_RMS_THRESHOLD) this.resetIdleTimer()
       this.inputLevel = Math.min(1, rms * 6)
       this.emitLevels()
@@ -398,11 +428,13 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   }
 
   private enqueuePcm(b64: string): void {
-    if (this.closed) return
-    const { ctx, bus } = this.ensureOutput()
-    if (ctx.state === 'suspended') void ctx.resume()
+    const ctx = this.outCtx
+    const bus = this.outBus
+    if (this.closed || !ctx || !bus) return
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
 
     const samples = pcm16Base64ToFloat(b64)
+    // Web Audio resamples these 24 kHz buffers to the output device's rate.
     const buffer = ctx.createBuffer(1, samples.length, OUTPUT_RATE)
     buffer.getChannelData(0).set(samples)
 
@@ -432,10 +464,10 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     src.start(startAt)
   }
 
-  // Playback goes through one bus so it can be moved onto the WebRTC loopback (see aec-loopback.ts).
-  private ensureOutput(): { ctx: AudioContext; bus: GainNode } {
-    if (this.outCtx && this.outBus) return { ctx: this.outCtx, bus: this.outBus }
-    const ctx = new AudioContext({ sampleRate: OUTPUT_RATE })
+  // Keep Web Audio at the device's rate and route the playback bus through a WebRTC track.
+  private prepareOutput(): Promise<void> {
+    const ctx = new AudioContext()
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
     const bus = ctx.createGain()
     bus.connect(ctx.destination)
     this.outMeter = ctx.createAnalyser()
@@ -443,12 +475,14 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     bus.connect(this.outMeter)
     this.outCtx = ctx
     this.outBus = bus
-    void routeThroughWebRtc(ctx, bus).then((loop) => {
-      if (!loop) return
-      if (this.closed || this.outCtx !== ctx) loop.close()
-      else this.loopback = loop
+    return routeThroughWebRtc(ctx, bus).then((loop) => {
+      if (this.closed || this.outCtx !== ctx) {
+        loop?.close()
+        return
+      }
+      this.loopback = loop
+      if (!loop) console.warn('[voice] Gemini audio is playing directly: local WebRTC loopback unavailable')
     })
-    return { ctx, bus }
   }
 
   private flushPlayback(): void {
