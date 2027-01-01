@@ -1,6 +1,6 @@
 // Live voice conversation UI: microphone controls, real-time streaming transcript,
 // transcript persistence, async agent tool dispatch, and composer toggle button.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { L, locale } from '../../../shared/lang'
 import { DEFAULT_REALTIME_PROVIDER, type RealtimeDispatchedRun } from '../../../shared/realtime'
 import { VOICE_CLOCK_TOOL, voiceLocalTime } from '../../../shared/realtime-clock'
@@ -740,6 +740,14 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
       : phase === 'talk' ? { text: '', final: false } : undefined)
   const wait = view?.waits.find((p) => !p.background)
   const background = [...new Set(view?.waits.filter((p) => p.background).map((p) => p.name))]
+  // The top fade only when the caption really passes three lines: a character count
+  // can't know the bar's width, and fading a first line that fits reads as missing text.
+  const lines = useRef<HTMLDivElement>(null)
+  const [clipped, setClipped] = useState(false)
+  useLayoutEffect(() => {
+    const box = lines.current
+    setClipped(!!box?.firstElementChild && (box.firstElementChild as HTMLElement).offsetHeight > box.clientHeight + 1)
+  }, [hearing ? hearing.text : undefined])
 
   useEffect(() => {
     if (typing) field.current?.focus()
@@ -815,7 +823,7 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
         ) : (
           <div className={hearing ? 'voice-callbar__live' : 'voice-callbar__live is-muted'} aria-live="polite">
             {hearing ? (
-              <div className={hearing.text.length > 110 ? 'voice-callbar__lines is-long' : 'voice-callbar__lines'}>
+              <div ref={lines} className={clipped ? 'voice-callbar__lines is-long' : 'voice-callbar__lines'}>
                 <div className={!hearing.final ? 'voice-callbar__partial' : undefined}>
                   {hearing.text}
                   {!hearing.final && <span className="voice-transcript__cursor" aria-hidden />}

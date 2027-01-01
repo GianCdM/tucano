@@ -275,7 +275,7 @@ describe('VoiceConversation UI', () => {
       expect(reply).not.toContain(line.text)
     })
 
-    it('marks the voice as heard before a late transcript and fades long captions from the top', () => {
+    it('marks the voice as heard before a late transcript and wraps the caption in its three-line box', () => {
       setLang('pt')
       call({ userSpeaking: true })
       const heard = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
@@ -285,8 +285,9 @@ describe('VoiceConversation UI', () => {
       call({ userSpeaking: true, inputCaption: { text: 'Curió, me ouve?', final: false } })
       expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('class="voice-callbar__lines"')
 
+      // The fade depends on the measured height, so a render without layout never fades.
       call({ state: 'speaking', outputCaption: 'um, dois, três, '.repeat(10) })
-      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('voice-callbar__lines is-long')
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('class="voice-callbar__lines"')
     })
 
     it('shows who it waits on, Curió speaking, and the field with the mic paused while typing', () => {
