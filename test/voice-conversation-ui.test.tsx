@@ -198,7 +198,7 @@ describe('VoiceConversation UI', () => {
   })
 
   describe('call bar', () => {
-    const view = (over: Partial<CallView> = {}): CallView => ({ state: 'listening', error: '', muted: false, typing: false, userSpeaking: false, items: [], waits: [], elapsedSec: 134, sessionId: 'vs-1', ...over })
+    const view = (over: Partial<CallView> = {}): CallView => ({ state: 'listening', error: '', muted: false, typing: false, userSpeaking: false, level: 0, items: [], waits: [], elapsedSec: 134, sessionId: 'vs-1', ...over })
     const controls = { end: vi.fn(), toggleMute: vi.fn(), setTyping: vi.fn(), sendText: vi.fn() }
     const call = (over: Partial<CallView> = {}): void => void publishCall(startCall('c-geral'), view(over), controls)
     afterEach(() => clearCall())

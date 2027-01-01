@@ -5,9 +5,11 @@ import type { RealtimeSessionGrant } from '../../../shared/realtime'
 import type { RealtimeEvent, RealtimeTransport } from './transport'
 import { routeThroughWebRtc, type AecLoopback } from './aec-loopback'
 import { scheduleCue, type CueKind } from './cue'
+import { rmsOf } from './level'
 
 const INPUT_RATE = 16_000
 const OUTPUT_RATE = 24_000
+const PLAYBACK_METER_MS = 100
 const SPEECH_RMS_THRESHOLD = 0.015
 const RELAY_TRANSCRIPT_TIMEOUT_MS = 8_000
 const RELAY_TRANSCRIPT_SETTLE_MS = 750
@@ -29,21 +31,18 @@ function floatToPcm16Base64(samples: Float32Array): { b64: string; rms: number }
   return { b64: btoa(binary), rms: Math.sqrt(sumSq / (samples.length || 1)) }
 }
 
-function pcm16Base64ToFloat(b64: string): { samples: Float32Array; rms: number } {
+function pcm16Base64ToFloat(b64: string): Float32Array {
   const binary = atob(b64)
   const len = Math.floor(binary.length / 2)
   const samples = new Float32Array(len)
-  let sumSq = 0
   for (let i = 0; i < len; i++) {
     const lo = binary.charCodeAt(i * 2)
     const hi = binary.charCodeAt(i * 2 + 1)
     let val = lo | (hi << 8)
     if (val >= 0x8000) val -= 0x10000
-    const f = val / 0x8000
-    samples[i] = f
-    sumSq += f * f
+    samples[i] = val / 0x8000
   }
-  return { samples, rms: Math.sqrt(sumSq / (len || 1)) }
+  return samples
 }
 
 interface GeminiServerMessage {
@@ -83,6 +82,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private inCtx: AudioContext | null = null
   private outCtx: AudioContext | null = null
   private outBus: GainNode | null = null
+  private outMeter: AnalyserNode | null = null
+  private meterTimer: ReturnType<typeof setInterval> | undefined
+  private inputLevel = 0
   private loopback: AecLoopback | null = null
   private outputTimer: ReturnType<typeof setTimeout> | null = null
   private processor: ScriptProcessorNode | null = null
@@ -114,6 +116,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     this.idleTimeoutMs = grant.idleTimeoutSec * 1000
     this.lastInputText = ''
     this.lastOutputText = ''
+    this.inputLevel = 0
     onEvent({ type: 'state', state: 'connecting' })
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -239,14 +242,12 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
     processor.onaudioprocess = (e) => {
       if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return
-      if (this.muted) {
-        this.onEvent?.({ type: 'level', input: 0, output: this.activeSources.size > 0 ? 0.3 : 0 })
-        return
-      }
+      if (this.muted) return
       const data = e.inputBuffer.getChannelData(0)
       const { b64, rms } = floatToPcm16Base64(data)
       if (rms >= SPEECH_RMS_THRESHOLD) this.resetIdleTimer()
-      this.onEvent?.({ type: 'level', input: Math.min(1, rms * 6), output: this.activeSources.size > 0 ? 0.35 : 0 })
+      this.inputLevel = Math.min(1, rms * 6)
+      this.emitLevels()
       this.ws.send(
         JSON.stringify({
           realtimeInput: {
@@ -383,12 +384,25 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     this.inputFinal = false
   }
 
+  private emitLevels(): void {
+    const input = this.muted ? 0 : this.inputLevel
+    // Sample the audio being played. Queued chunks may be seconds ahead of the listener.
+    const output = this.activeSources.size ? Math.min(1, rmsOf(this.outMeter) * 5) : 0
+    this.onEvent?.({ type: 'level', input, output })
+  }
+
+  private clearPlaybackMeter(): void {
+    if (this.meterTimer === undefined) return
+    clearInterval(this.meterTimer)
+    this.meterTimer = undefined
+  }
+
   private enqueuePcm(b64: string): void {
     if (this.closed) return
     const { ctx, bus } = this.ensureOutput()
     if (ctx.state === 'suspended') void ctx.resume()
 
-    const { samples, rms } = pcm16Base64ToFloat(b64)
+    const samples = pcm16Base64ToFloat(b64)
     const buffer = ctx.createBuffer(1, samples.length, OUTPUT_RATE)
     buffer.getChannelData(0).set(samples)
 
@@ -405,12 +419,13 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       this.onEvent?.({ type: 'speech-start', role: 'assistant', at: Date.now() + (startAt - now) * 1000 })
     }
     this.onEvent?.({ type: 'state', state: 'speaking' })
-    this.onEvent?.({ type: 'level', input: 0, output: Math.min(1, rms * 5) })
+    this.meterTimer ??= setInterval(() => this.emitLevels(), PLAYBACK_METER_MS)
 
     src.onended = () => {
       this.activeSources.delete(src)
       if (!this.closed && this.activeSources.size === 0) {
-        this.onEvent?.({ type: 'level', input: 0, output: 0 })
+        this.clearPlaybackMeter()
+        this.emitLevels()
         this.onEvent?.({ type: 'state', state: 'listening' })
       }
     }
@@ -423,6 +438,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     const ctx = new AudioContext({ sampleRate: OUTPUT_RATE })
     const bus = ctx.createGain()
     bus.connect(ctx.destination)
+    this.outMeter = ctx.createAnalyser()
+    this.outMeter.fftSize = 1024
+    bus.connect(this.outMeter)
     this.outCtx = ctx
     this.outBus = bus
     void routeThroughWebRtc(ctx, bus).then((loop) => {
@@ -434,6 +452,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   }
 
   private flushPlayback(): void {
+    this.clearPlaybackMeter()
     for (const src of this.activeSources) {
       try {
         src.stop()
@@ -475,7 +494,10 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     if (muted && !wasMuted && this.setupDone && !this.closed && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }))
     }
-    if (muted) this.onEvent?.({ type: 'level', input: 0, output: this.activeSources.size > 0 ? 0.3 : 0 })
+    if (muted) {
+      this.inputLevel = 0
+      this.emitLevels()
+    }
   }
 
   sendToolResult(callId: string, result: unknown): void {
@@ -530,6 +552,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       if (this.outCtx === ctx) {
         this.outCtx = null
         this.outBus = null
+        this.outMeter = null
         this.loopback = null
       }
     }, afterMs)

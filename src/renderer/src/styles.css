@@ -24199,17 +24199,26 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
 .voice-glow:is(.is-muted, .is-type) {
   background: none;
 }
-@media (prefers-reduced-motion: reduce) {
-  .voice-glow::before,
-  .voice-glow::after,
-  .voice-glow.is-talk::before,
-  .voice-callbar .voice-callbar__mic {
-    transition: none;
-  }
-}
 .voice-callbar {
+  --person-wash: light-dark(
+    color-mix(in srgb, var(--curio-chestnut) 48%, transparent),
+    color-mix(in srgb, var(--curio-chestnut) 70%, transparent)
+  );
+  --person-air: light-dark(
+    color-mix(in srgb, var(--curio-chestnut) 14%, transparent),
+    color-mix(in srgb, var(--curio-chestnut) 24%, transparent)
+  );
+  --curio-wash: light-dark(
+    color-mix(in srgb, var(--curio-black) 35%, transparent),
+    color-mix(in srgb, var(--curio-white) 46%, transparent)
+  );
+  --curio-air: light-dark(
+    color-mix(in srgb, var(--curio-black) 10%, transparent),
+    color-mix(in srgb, var(--curio-white) 16%, transparent)
+  );
   position: relative;
   z-index: 1;
+  isolation: isolate;
   background: color-mix(in srgb, var(--panel) 82%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -24217,6 +24226,66 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   border-radius: 20px;
   padding: 12px 16px 30px;
   box-shadow: 0 1px 2px rgba(var(--shadow-tint), 0.05), 0 18px 40px -22px rgba(var(--shadow-tint), 0.28);
+}
+/* Paint inside the panel. Parallel layers let the slow drift and fast level each use transform. */
+.voice-callbar__veil {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.voice-callbar__veil > div {
+  position: absolute;
+  inset: -25% -13% 0;
+  animation: voice-veil-drift 4s ease-in-out infinite alternate paused;
+}
+.voice-callbar:is(.is-talk, .is-speak) .voice-callbar__veil > div {
+  animation-play-state: running;
+}
+@keyframes voice-veil-drift {
+  from { transform: translateX(-7%); }
+  to { transform: translateX(7%); }
+}
+.voice-callbar__veil > div::before,
+.voice-callbar__veil > div::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transform: translateY(calc((1 - var(--level, 0)) * 31%));
+  transition: opacity 230ms ease-out, transform 155ms ease-out;
+}
+.voice-callbar__veil > div::before {
+  background:
+    radial-gradient(ellipse 58% 97% at 48% 94%, var(--person-wash), transparent 100%),
+    linear-gradient(to top, var(--person-air), transparent);
+}
+.voice-callbar__veil > div::after {
+  background:
+    radial-gradient(ellipse 72% 96% at 59% 100%, var(--curio-wash), transparent 100%),
+    linear-gradient(to top, var(--curio-air), transparent);
+}
+.voice-callbar.is-talk .voice-callbar__veil > div::before,
+.voice-callbar.is-speak .voice-callbar__veil > div::after {
+  opacity: calc(0.52 + var(--level, 0) * 0.48);
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-glow::before,
+  .voice-glow::after,
+  .voice-glow.is-talk::before,
+  .voice-callbar__veil > div,
+  .voice-callbar__veil > div::before,
+  .voice-callbar__veil > div::after {
+    animation: none;
+    transform: none;
+    transition: none;
+  }
+  .voice-callbar.is-talk .voice-callbar__veil > div::before,
+  .voice-callbar.is-speak .voice-callbar__veil > div::after {
+    opacity: 0.84;
+  }
 }
 .voice-callbar__status {
   display: flex;
@@ -24376,7 +24445,6 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   border: 1px solid var(--border-strong);
   background: color-mix(in srgb, var(--panel) 70%, transparent);
   color: var(--text-2);
-  transition: background-color 170ms ease-out;
 }
 .voice-callbar__mic.is-talk {
   background: color-mix(in srgb, var(--curio-chestnut) 23%, var(--panel) 59%);

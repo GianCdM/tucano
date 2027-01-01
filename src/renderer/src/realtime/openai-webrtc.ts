@@ -7,6 +7,7 @@ import { L } from '../../../shared/lang'
 import { openaiErrorOf, openaiProblem, type OpenAiErrorBody } from '../../../shared/openai-realtime'
 import type { RealtimeSessionGrant } from '../../../shared/realtime'
 import { scheduleCue, type CueKind } from './cue'
+import { rmsOf } from './level'
 import type { RealtimeEvent, RealtimeTransport } from './transport'
 
 type WebRtcGrant = Extract<RealtimeSessionGrant, { transport: 'webrtc' }>
@@ -214,17 +215,9 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
 
   private emitLevels(): void {
     if (this.closed) return
-    const rms = (a: AnalyserNode | null): number => {
-      if (!a) return 0
-      const buf = new Float32Array(a.fftSize)
-      a.getFloatTimeDomainData(buf)
-      let sum = 0
-      for (const v of buf) sum += v * v
-      return Math.sqrt(sum / (buf.length || 1))
-    }
-    const input = this.muted ? 0 : rms(this.inMeter)
+    const input = this.muted ? 0 : rmsOf(this.inMeter)
     if (input >= SPEECH_RMS_THRESHOLD) this.resetIdleTimer()
-    const output = this.speaking ? (this.outMeter ? Math.min(1, rms(this.outMeter) * 5) : 0.35) : 0
+    const output = this.speaking ? Math.min(1, rmsOf(this.outMeter) * 5) : 0
     this.onEvent?.({ type: 'level', input: Math.min(1, input * 6), output })
   }
 
@@ -448,7 +441,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   setMuted(muted: boolean): void {
     this.muted = muted
     this.applyMic()
-    if (muted) this.onEvent?.({ type: 'level', input: 0, output: this.speaking ? 0.3 : 0 })
+    if (muted) this.emitLevels()
   }
 
   sendToolResult(callId: string, result: unknown): void {

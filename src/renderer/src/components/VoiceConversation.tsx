@@ -1,6 +1,6 @@
 // Live voice conversation UI: microphone controls, real-time streaming transcript,
 // transcript persistence, async agent tool dispatch, and composer toggle button.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { L, locale } from '../../../shared/lang'
 import { DEFAULT_REALTIME_PROVIDER, type RealtimeDispatchedRun } from '../../../shared/realtime'
 import { VOICE_CLOCK_TOOL, voiceLocalTime } from '../../../shared/realtime-clock'
@@ -8,6 +8,7 @@ import { questionsOf } from '../../../shared/questions'
 import type { Delegation, Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
 import { stateCue } from '../realtime/cue'
+import { smoothVoiceLevel } from '../realtime/level'
 import { VoiceTurnOrder } from '../realtime/turn-order'
 import { spanOf } from '../routine-runs'
 import { getState, isMine, navigate, personName, realtimeCallTool, realtimeFinish, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
@@ -218,6 +219,7 @@ export interface RealtimeSession {
   muted: boolean
   typing: boolean
   userSpeaking: boolean
+  levels: { input: number; output: number }
   inputCaption?: CallView['inputCaption']
   outputCaption?: string
   items: TranscriptItem[]
@@ -247,6 +249,8 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const [muted, setMuted] = useState(false)
   const [typing, setTypingState] = useState(false)
   const [userSpeaking, setUserSpeaking] = useState(false)
+  const [levels, setLevels] = useState({ input: 0, output: 0 })
+  const lastLevelAt = useRef(0)
   const [inputCaption, setInputCaption] = useState<CallView['inputCaption']>()
   const [outputCaption, setOutputCaption] = useState<string>()
   const speakingRef = useRef(false)
@@ -322,6 +326,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         if (ev.state === 'closed') {
           recordEnd()
           stopSpeech()
+          setLevels({ input: 0, output: 0 })
           endingByAssistantRef.current = false
           clearEndTimer()
         } else if (ev.state === 'listening' && endingByAssistantRef.current) {
@@ -346,6 +351,14 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         return
       }
       if (ev.type === 'level') {
+        const at = performance.now()
+        const elapsed = lastLevelAt.current ? Math.min(1000, at - lastLevelAt.current) : 100
+        lastLevelAt.current = at
+        setLevels((prev) => {
+          const input = smoothVoiceLevel(prev.input, ev.input, elapsed)
+          const output = smoothVoiceLevel(prev.output, ev.output, elapsed)
+          return input === prev.input && output === prev.output ? prev : { input, output }
+        })
         // Both transports report mic RMS × 6. Use a lower threshold once speaking
         // and bridge short gaps so a quiet syllable or a single sample can't flicker.
         if (!mutedRef.current && ev.input >= (speechTimer.current === null ? 0.10 : 0.065)) {
@@ -460,6 +473,8 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     mutedRef.current = false
     setTypingState(false)
     setElapsedSec(0)
+    lastLevelAt.current = 0
+    setLevels({ input: 0, output: 0 })
     stopSpeech()
     setItems([])
     setInputCaption(undefined)
@@ -582,7 +597,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     setItems((prev) => [...prev, { id: nextIdRef.current++, role: 'user', text: clean, final: true }])
   }, [persistTurn])
 
-  return { state, reason, error, muted, typing, userSpeaking, inputCaption, outputCaption, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText }
+  return { state, reason, error, muted, typing, userSpeaking, levels, inputCaption, outputCaption, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText }
 }
 
 // Where a call talks, as the person reads it: the agent's name in a DM, #name in a channel.
@@ -642,7 +657,7 @@ export function VoiceCallHost(): ReactNode {
 function VoiceCallSession({ callKey, conversationId }: { callKey: number; conversationId?: string }): ReactNode {
   const s = useRealtimeSession(conversationId)
   const agents = useStore((st) => st.agents)
-  const { state, reason, error, muted, typing, userSpeaking, inputCaption, outputCaption, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText } = s
+  const { state, reason, error, muted, typing, userSpeaking, levels, inputCaption, outputCaption, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText } = s
 
   useEffect(() => {
     const waits = pendingRuns.map((p) => ({
@@ -650,12 +665,13 @@ function VoiceCallSession({ callKey, conversationId }: { callKey: number; conver
       since: p.dispatchedAt,
       background: !!p.delegatedTo
     }))
+    const level = state === 'speaking' ? levels.output : muted || typing ? 0 : levels.input
     publishCall(
       callKey,
-      { state, ...(reason ? { reason } : {}), error, muted, typing, userSpeaking, inputCaption, outputCaption, items, waits, elapsedSec, sessionId },
+      { level, state, ...(reason ? { reason } : {}), error, muted, typing, userSpeaking, inputCaption, outputCaption, items, waits, elapsedSec, sessionId },
       { end: () => (state === 'closed' ? clearCall() : hangUp('user')), toggleMute, setTyping, sendText }
     )
-  }, [agents, callKey, elapsedSec, error, hangUp, inputCaption, outputCaption, items, userSpeaking, muted, pendingRuns, reason, sendText, sessionId, setTyping, state, toggleMute, typing])
+  }, [agents, callKey, elapsedSec, error, hangUp, inputCaption, outputCaption, items, levels, userSpeaking, muted, pendingRuns, reason, sendText, sessionId, setTyping, state, toggleMute, typing])
 
   // Over without a problem (hung up, Eco said goodbye, silence): the composer comes back, with a line
   // saying how long it was. A failure stays on the bar, with what went wrong and a way to settings.
@@ -760,7 +776,8 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
   return (
     <>
       <div className={`voice-glow is-${phase} ${visual}`} aria-hidden />
-      <div className={`voice-callbar is-${phase}`} role="group" aria-label={L('ui.voiceConversation.title')}>
+      <div className={`voice-callbar is-${phase}`} style={{ '--level': (view?.level ?? 0).toFixed(3) } as CSSProperties} role="group" aria-label={L('ui.voiceConversation.title')}>
+        <div className="voice-callbar__veil" aria-hidden><div /></div>
         <div className="voice-callbar__status">
           <span className="voice-callbar__pill">
             <b aria-hidden />
