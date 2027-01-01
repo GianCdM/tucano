@@ -192,6 +192,11 @@ describe('realtime voice helpers', () => {
     // Something else she said isn't the reply to it.
     const elsewhere = nina({ id: 'x3', at: 1200, text: 'Outra coisa', run: { status: 'done', replyTo: 'other' } as Message['run'] })
     expect(requestState(req, 'nina', [req, elsewhere]).state).toBe('not_started')
+    const voiceRoot = { ...req, voiceRelayBrief: { original: req.text } }
+    const rootReply = nina({ id: 'x5', at: 1100, threadId: 'r1', text: 'O primeiro resultado.', run: { status: 'done', replyTo: 'r1' } as Message['run'] })
+    const followUp = nina({ id: 'x6', at: 1200, threadId: 'r1', run: { status: 'working', replyTo: 'follow-up' } as Message['run'] })
+    expect(requestState(voiceRoot, 'nina', [voiceRoot, rootReply, followUp])).toEqual({ state: 'answered', reply: 'O primeiro resultado.' })
+    expect(requestState(voiceRoot, 'nina', [voiceRoot, followUp]).state).toBe('not_started')
     // Out of a thread (a DM, a channel with one person), the run says which message it answers.
     const dmReq = makeMsg({ id: 'r2', conversationId: 'dm-nina', text: 'Oi', at: 2000, via: 'voz' })
     const dmReply = nina({ id: 'x4', conversationId: 'dm-nina', at: 2100, text: 'Oi!', run: { status: 'done', replyTo: 'r2' } as Message['run'] })
@@ -541,15 +546,16 @@ describe('realtime RPC integration in core', () => {
     expect(named.ok).toBe(true)
     const requestId = named.dispatched![0]!.messageId
     expect(named.dispatched![0]).toMatchObject({ conversationId: teamId, threadId: requestId, agentId: helper!.id })
+    const requestText = `@${helper!.handle}\n\nFaz um teste aqui no canal`
     await vi.waitFor(async () => {
       const after = await client.call<Snapshot>('snapshot', {})
-      expect(after.messages.find((m) => m.id === requestId)?.text).toBe('Faz um teste aqui no canal')
+      expect(after.messages.find((m) => m.id === requestId)?.text).toBe(requestText)
       const reply = after.messages.find((m) => m.run?.replyTo === requestId && m.author.kind === 'agent')
       expect(reply).toMatchObject({ threadId: requestId, run: { status: 'done' } })
     }, { timeout: 20_000 })
     const again = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: teamId })
     expect(again.systemPrompt).toContain('situação real agora')
-    expect(again.systemPrompt).toContain(`para ${helper!.name} em #time: "Faz um teste aqui no canal" → respondeu:`)
+    expect(again.systemPrompt).toContain(`para ${helper!.name} em #time: "@${helper!.handle} Faz um teste aqui no canal" → respondeu:`)
     expect(again.openRequests?.some((r) => r.messageId === requestId)).toBe(false)
 
     await client.call('sendMessage', { conversationId: teamId, text: 'Resposta na thread', threadId: requestId })

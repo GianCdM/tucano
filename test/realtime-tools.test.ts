@@ -95,6 +95,9 @@ describe('Curió independent Live API tool schemas', () => {
       'end_conversation'
     ])
 
+    for (const handoff of [withTuca[0]!, direct[0]!]) {
+      expect(handoff.parameters['properties']).toMatchObject({ new_thread: { type: 'boolean' } })
+    }
     const all = [...withTuca, direct[0]!]
     expect(new Set(all.map((t) => t.name)).size).toBe(11)
 
@@ -381,7 +384,11 @@ describe('Curió independent tools integration in core', () => {
 
     const afterRelay = await client.call<Snapshot>('snapshot')
     const posted = afterRelay.messages.find((m) => m.id === relayMsgId)
-    expect(posted).toMatchObject({ conversationId: chId, threadId: longMsgId, text: 'Fala sobre OrionDelta99 na chamada.' })
+    expect(posted).toMatchObject({
+      conversationId: chId, threadId: longMsgId,
+      text: `@${agent.handle}\n\nFala sobre OrionDelta99 na chamada.`,
+      voiceRelayBrief: { original: 'Fala sobre OrionDelta99 na chamada.' }
+    })
     expect(afterRelay.messages.some((m) => m.conversationId === tuca.conversationId && m.author.kind === 'person')).toBe(false)
 
     // Tuca's prompt receives the hidden fixed form (intent, conversation ID, thread ID, call context).

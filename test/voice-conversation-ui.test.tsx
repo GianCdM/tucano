@@ -321,20 +321,22 @@ describe('VoiceConversation UI', () => {
       expect(html).not.toContain('Aguardando')
     })
 
-    it('shows the current call’s Tuca request on the bar and keeps it in the saved transcript', () => {
+    it('links to the current call’s request from the bar and saved transcript', () => {
       setLang('pt')
       const turn: Message = {
         id: 'v1', conversationId: 'c-geral', author: { kind: 'person', id: 'p1' },
         text: 'Confira o horário', at: 1, voiceSessionId: 'vs-1',
-        voiceRequest: { conversationId: 'tuca-dm', messageId: 'request-1' }
+        voiceRequest: { conversationId: 'c-geral', messageId: 'request-1', threadId: 'root-1' }
       }
       state.messages = { 'c-geral': [turn] }
       call({ sessionId: 'other-call' })
-      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).not.toContain('Ver pedido na Tuca')
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).not.toContain('Ver pedido na conversa')
       call()
-      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('Ver pedido na Tuca')
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('Ver pedido na conversa')
       clearCall()
-      expect(renderToStaticMarkup(<VoiceSessionBlock messages={[turn]} focus={turn.id} />)).toContain('Ver pedido na Tuca')
+      expect(renderToStaticMarkup(<VoiceSessionBlock messages={[turn]} focus={turn.id} />)).toContain('Ver pedido na conversa')
+      setLang('en')
+      expect(renderToStaticMarkup(<VoiceSessionBlock messages={[turn]} focus={turn.id} />)).toContain('View request in conversation')
     })
 
     it('keeps a failure on the bar with the way to settings', () => {

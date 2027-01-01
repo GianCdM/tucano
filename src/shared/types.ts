@@ -770,7 +770,7 @@ export interface Message {
   voiceSessionEndedAt?: number // kept on the last recorded turn when the core hears the call end
   voiceRelayFrom?: string // source conversation of a request forwarded by Eco to Tuca
   voiceRelayBrief?: VoiceRelayBrief // structured relay context and provenance of the spoken request
-  voiceRequest?: { conversationId: string; messageId: string } // Tuca request sent from this transcript turn
+  voiceRequest?: { conversationId: string; messageId: string; threadId?: string } // Request sent from this transcript turn
 }
 
 // When a message was said: a reply when it ended, anything else when it was written. `at` stays when it

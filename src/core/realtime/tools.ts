@@ -6,6 +6,7 @@ import { VOICE_CLOCK_TOOL } from '../../shared/realtime-clock'
 import type { RealtimeToolDecl } from '../../shared/realtime'
 
 export function buildRealtimeTools(useTuca = false): RealtimeToolDecl[] {
+  const newThread = { type: 'boolean', description: L('core.realtime.tool.handoff.newThread') }
   const handoff: RealtimeToolDecl = useTuca
     ? {
         name: 'relay_to_tuca',
@@ -18,7 +19,8 @@ export function buildRealtimeTools(useTuca = false): RealtimeToolDecl[] {
             conversation_id: { type: 'string', description: L('core.realtime.tool.relay.conversationId') },
             thread_id: { type: 'string', description: L('core.realtime.tool.relay.threadId') },
             context: { type: 'string', description: L('core.realtime.tool.relay.context') },
-            text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') }
+            text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') },
+            new_thread: newThread
           }
         }
       }
@@ -30,7 +32,8 @@ export function buildRealtimeTools(useTuca = false): RealtimeToolDecl[] {
           properties: {
             agent: { type: 'string', description: L('core.realtime.tool.handoff.requestedAgent') },
             text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') },
-            agents: { type: 'array', items: { type: 'string' }, description: L('core.realtime.tool.sendMessage.agents') }
+            agents: { type: 'array', items: { type: 'string' }, description: L('core.realtime.tool.sendMessage.agents') },
+            new_thread: newThread
           }
         }
       }

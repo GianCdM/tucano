@@ -71,16 +71,24 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
   expect(fixture.plans).toHaveLength(1)
   expect(JSON.parse(fixture.plans[0]!).transcript).toBe(original)
   const root = request!.messageId
+  const followUp = await line('Check the timezone too.')
+  const follow = await tool('relay_to_tuca', { agent: executor!.name })
+  expect(follow.dispatched?.[0]).toMatchObject({ conversationId, threadId: root, agentId: executor!.id })
+  const followId = follow.dispatched![0]!.messageId
   await vi.waitFor(async () => {
     const { messages } = await snapshot()
     expect(messages.find((m) => m.id === root)).toMatchObject({
-      conversationId, author: { kind: 'person' }, text: 'Verify the report timestamp.',
+      conversationId, author: { kind: 'person' }, text: `@${executor!.handle}\n\nVerify the report timestamp.`,
       voiceRelayBrief: { original, rewrittenBy: 'tuca' }
     })
     expect(messages.find((m) => m.id === spoken.id)?.voiceRequest).toEqual({ conversationId, messageId: root })
-    expect(messages.some((m) => m.threadId === root && m.author.kind === 'agent' && m.author.id === executor!.id && m.run?.status === 'done')).toBe(true)
+    expect(messages.some((m) => m.threadId === root && m.author.kind === 'agent' && m.author.id === executor!.id && m.run?.replyTo === root && m.run?.status === 'done')).toBe(true)
     expect(messages.some((m) => m.conversationId === tuca.conversationId && m.author.kind === 'person')).toBe(false)
+    expect(messages.find((m) => m.id === followId)).toMatchObject({ threadId: root })
+    expect(messages.find((m) => m.id === followUp.id)?.voiceRequest).toEqual({ conversationId, messageId: followId, threadId: root })
+    expect(messages.some((m) => m.threadId === root && m.author.kind === 'agent' && m.run?.replyTo === followId)).toBe(true)
   })
+
   expect((await tool('read_conversation', { conversation: conversationId, thread: root })).ok).toBe(true)
 
   const named = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId, threadId: root })
@@ -92,7 +100,7 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
   await vi.waitFor(async () => {
     const { messages } = await snapshot()
     const id = explicit.dispatched![0]!.messageId
-    expect(messages.find((m) => m.id === id)).toMatchObject({ threadId: root, text: exact })
+    expect(messages.find((m) => m.id === id)).toMatchObject({ threadId: root, text: `@${alternative!.handle}\n\n${exact}` })
     expect(messages.find((m) => m.id === id)?.voiceRelayBrief?.rewrittenBy).toBeUndefined()
     expect(messages.some((m) => m.threadId === root && m.author.kind === 'agent' && m.author.id === alternative!.id && m.run?.replyTo === id)).toBe(true)
   })
@@ -101,8 +109,8 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
 
   await client.call('realtimeConfigure', { useTuca: false })
   expect((await tool('send_message', { text: 'Still relay mode' })).ok).toBe(false)
-  const direct = async (channel: string, text: string, args = {}) => {
-    const { sessionId: directId } = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: channel })
+  const direct = async (channel: string, text: string, args = {}, session?: string) => {
+    const directId = session ?? (await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: channel })).sessionId
     await client.call('realtimeRecordTurn', { conversationId: channel, role: 'user', text, sessionId: directId })
     return client.call<RealtimeToolResult>('realtimeCallTool', { conversationId: channel, name: 'send_message', sessionId: directId, args })
   }
@@ -119,8 +127,29 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
   const db = new Db(join(core.dataDir, 'tucano.db'))
   db.addPerson({ id: 'colleague', name: 'Colleague', role: 'member', about: '' })
   db.close()
-  const team = await direct(channel, 'Check the report today.', { agents: [alternative!.handle] })
-  expect(team.dispatched?.[0]).toMatchObject({ conversationId: channel, agentId: alternative!.id })
-  const priority = await direct(channel, `Ask ${executor!.name} to check the report.`, { agent: executor!.name, agents: [alternative!.handle] })
-  expect(priority.dispatched?.[0]).toMatchObject({ conversationId: channel, agentId: executor!.id })
+  const { sessionId: channelCall } = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: channel })
+  const team = await direct(channel, 'Check the report today.', { agents: [alternative!.handle] }, channelCall)
+  const teamRoot = team.dispatched?.[0]?.messageId
+  expect(team.dispatched?.[0]).toMatchObject({ conversationId: channel, agentId: alternative!.id, threadId: teamRoot })
+  const priority = await direct(channel, `Ask ${executor!.name} to check the report.`, { agent: executor!.name, agents: [alternative!.handle] }, channelCall)
+  expect(priority.dispatched?.[0]).toMatchObject({ conversationId: channel, agentId: executor!.id, threadId: teamRoot })
+  expect((await direct(channel, 'Put the budget in a new thread.', { agent: 'missing-agent', new_thread: true }, channelCall)).ok).toBe(false)
+  const retry = await client.call<RealtimeToolResult>('realtimeCallTool', {
+    conversationId: channel, name: 'send_message', sessionId: channelCall, args: { agent: executor!.handle }
+  })
+  expect(retry.dispatched?.[0]?.threadId).toBe(teamRoot)
+
+  const fresh = await direct(channel, 'Put the budget in a new thread.', { agent: executor!.handle, new_thread: true }, channelCall)
+  const freshRoot = fresh.dispatched?.[0]?.messageId
+  expect(freshRoot).toBeTruthy()
+  expect(freshRoot).not.toBe(teamRoot)
+  expect(fresh.dispatched?.[0]?.threadId).toBe(freshRoot)
+  const alreadyMentioned = `@${executor!.handle} Add the totals too.`
+  const continued = await direct(channel, alreadyMentioned, {}, channelCall)
+  const continuedId = continued.dispatched?.[0]?.messageId
+  expect(continued.dispatched?.[0]).toMatchObject({ threadId: freshRoot, agentId: executor!.id })
+  const { messages } = await snapshot()
+  expect(messages.find((m) => m.id === teamRoot)?.text).toBe(`@${alternative!.handle}\n\nCheck the report today.`)
+  expect(messages.find((m) => m.id === freshRoot)?.threadId).toBeUndefined()
+  expect(messages.find((m) => m.id === continuedId)).toMatchObject({ text: alreadyMentioned, threadId: freshRoot })
 })

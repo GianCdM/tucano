@@ -11,7 +11,7 @@ import { stateCue } from '../realtime/cue'
 import { smoothVoiceLevel } from '../realtime/level'
 import { VoiceTurnOrder } from '../realtime/turn-order'
 import { spanOf } from '../routine-runs'
-import { getState, isMine, navigate, personName, realtimeCallTool, realtimeFinish, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
+import { getState, isMine, navigate, openThread, personName, realtimeCallTool, realtimeFinish, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
 import { workNow, workOf } from '../work'
 import { callControls, callPhase, clearCall, publishCall, startCall, useCall, type CallPhase, type CallView } from '../voice-call'
 import { canRecord } from '../voice'
@@ -799,14 +799,16 @@ function phaseText(phase: CallPhase, view: CallView | undefined): { pill: string
   return { pill: L('ui.voiceConversation.stateListening'), live: L('ui.voiceCall.goAhead', { name }), caption: '' }
 }
 
-function TucaRequestButton({ request }: { request: NonNullable<Message['voiceRequest']> }): ReactNode {
+function VoiceRequestButton({ request }: { request: NonNullable<Message['voiceRequest']> }): ReactNode {
+  const go = (): void => {
+    const { conversationId, messageId } = request
+    const threadId = request.threadId ?? getState().messages[conversationId]?.find((m) => m.id === messageId)?.threadId
+    navigate({ kind: 'conversation', id: conversationId, message: threadId ?? messageId })
+    if (threadId) openThread(threadId, messageId)
+  }
   return (
-    <button
-      type="button"
-      className="btn btn--ghost btn--sm"
-      onClick={() => navigate({ kind: 'conversation', id: request.conversationId, message: request.messageId })}
-    >
-      {L('ui.voiceConversation.openTucaRequest')}
+    <button type="button" className="btn btn--ghost btn--sm" onClick={go}>
+      {L('ui.voiceConversation.openVoiceRequest')}
     </button>
   )
 }
@@ -940,7 +942,7 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
             {L('ui.voiceCall.workInBackground', { name: new Intl.ListFormat(locale()).format(background) })}
           </div>
         )}
-        {request && <div className="voice-callbar__background"><TucaRequestButton request={request} /></div>}
+        {request && <div className="voice-callbar__background"><VoiceRequestButton request={request} /></div>}
         <div className="voice-callbar__ctrls">
           <div className="voice-callbar__left">
             <button
@@ -1106,7 +1108,7 @@ export function VoiceSessionBlock({
                   <span className="voice-session__time">{shortTime(m.at)}</span>
                 </div>
                 <p className="voice-session__text">{m.text}</p>
-                {m.voiceRequest && <TucaRequestButton request={m.voiceRequest} />}
+                {m.voiceRequest && <VoiceRequestButton request={m.voiceRequest} />}
               </div>
             )
           })}

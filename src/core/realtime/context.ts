@@ -139,6 +139,7 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       : ''
     return [
       L(input.useTuca ? 'core.realtime.relayPrompt' : 'core.realtime.systemPromptBase'),
+      L('core.realtime.tool.handoff.newThread'),
       [who, about].filter(Boolean).join(' '),
       where,
       !input.useTuca && input.requireMention ? L('core.realtime.requireMention') : '',
@@ -175,9 +176,10 @@ export function requestState(
   agentId: string | undefined,
   messages: readonly Message[]
 ): { state: VoiceRequestState; reply?: string } {
-  const reply = messages
-    .filter((m) => m.author.kind === 'agent' && (!agentId || m.author.id === agentId) && (m.run?.replyTo === request.id || m.run?.job === request.id || m.threadId === request.id))
-    .at(-1)
+  const reply = messages.findLast((m) =>
+    m.author.kind === 'agent' && (!agentId || m.author.id === agentId) &&
+    (m.run?.replyTo === request.id || m.run?.job === request.id || (!request.voiceRelayBrief?.original && m.threadId === request.id))
+  )
   if (!reply) return { state: 'not_started' }
   const status = reply.run?.status ?? 'done'
   if (status === 'working' || status === 'paused') return { state: 'working' }

@@ -876,7 +876,7 @@ const usageError = (area: 'turn' | 'action' | 'connector' | 'engine', e: unknown
 // A person did something, by the name of the call and nothing it carried; the same thing again within a minute (a
 // page that saves as it's typed) is one. A change of settings says which ones, never to what.
 const DID_EVERY_MS = 60_000
-// The selected tools and unread transcript belong to this call, even if settings change mid-call.
+// The selected tools, active thread and unread transcript belong to this call.
 interface VoiceCall {
   personId: string
   conversationId: string
@@ -5879,13 +5879,15 @@ async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, 
 
     reach(ctx, conv.id)
     const id = randomUUID()
-    const root = call.threadId ? db.message(call.threadId) : undefined
-    if (call.threadId && (!root || root.conversationId !== conv.id || !people.visibleAt(ctx.person, root))) {
+    const activeThread = args['new_thread'] === true ? undefined : call.threadId
+    const root = activeThread ? db.message(activeThread) : undefined
+    if (activeThread && (!root || root.conversationId !== conv.id || !people.visibleAt(ctx.person, root))) {
       return { ok: false, error: L('core.realtime.relayUnavailable') }
     }
     const text = revision || draft || original
     const rewrittenBy = revision && revision !== draft ? 'tuca' : 'curio'
-    const posting = runner.send(conv.id, text, [], root?.id, ctx.person.id, {
+    const body = agent && !mentioned(text, [agent]).length ? `@${agent.handle}\n\n${text}` : text
+    const posting = runner.send(conv.id, body, [], root?.id, ctx.person.id, {
       id,
       via: L('core.realtime.viaVoice'),
       voiceRelayBrief: {
@@ -5898,14 +5900,15 @@ async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, 
     bg(posting, 'realtimePostRequest')
     if (!db.messageConversation(id)) return { ok: false, error: L('core.realtime.relayUnavailable') }
     sent = true
+    const threadId = root?.id ?? id
+    call.threadId = threadId
     const last = lines.at(-1)
     if (last) {
-      const voiceRequest = { conversationId: conv.id, messageId: id }
+      const voiceRequest = { conversationId: conv.id, messageId: id, ...(root ? { threadId } : {}) }
       db.setVoiceRequest(last.id, voiceRequest)
       hub.emit({ type: 'message', message: { ...last, voiceRequest } })
     }
 
-    const threadId = root?.id ?? id
     const targetName = dmAgent?.name ?? (conv.label || '#' + conv.name)
     return {
       ok: true,
