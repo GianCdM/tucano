@@ -11302,9 +11302,6 @@
   "ui.voiceConversation.unsupportedTransport": "Este transporte de voz ainda não está disponível.",
   "ui.voiceConversation.voiceBadge": "voz",
   "ui.voiceConversation.voiceNameLabel": "Voz",
-  "ui.voiceConversation.gender.female": "feminina",
-  "ui.voiceConversation.gender.male": "masculina",
-  "ui.voiceConversation.gender.neutral": "neutra",
   "ui.voiceConversation.modelCuratedHint": "Modelos de voz em tempo real da lista de reserva. Pra outro, escolha “Outro modelo…”.",
   "ui.voiceConversation.modelCheckedHint": "Modelos de voz em tempo real encontrados para esta chave. Pra outro, escolha “Outro modelo…”.",
   "ui.voiceConversation.modelNotOnKey": "{model} · fora desta chave",
@@ -11333,10 +11330,7 @@
   "ui.voiceConversation.style.upbeat": "Animada",
   "ui.voiceConversation.style.warm": "Calorosa",
   "ui.voiceConversation.style.youthful": "Jovem",
-  "ui.voiceConversation.voiceBasicHint": "Lista básica, da documentação do Google: não deu pra ler agora as vozes da chave.",
   "ui.voiceConversation.voiceDefault": "Padrão do modelo",
-  "ui.voiceConversation.voiceListedHint": "As vozes prontas do Gemini pra esta língua.",
-  "ui.voiceConversation.voiceOpenaiHint": "As vozes da OpenAI, da documentação dela (a OpenAI não lista vozes pela chave). Ficam fixas depois que a chamada começa a falar.",
   "ui.voiceConversation.voiceDefaultNamed": "Padrão ({voice})",
   "ui.voiceConversation.you": "Você"
 }

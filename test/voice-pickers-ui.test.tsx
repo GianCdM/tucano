@@ -173,10 +173,10 @@ describe('the voice call settings lists', () => {
     expect(document.querySelector('input[aria-label="Outro modelo…"]')).toBeNull()
   })
 
-  it('offers the voices in the searchable Select with how they sound, their gender, and "Outra voz…" last', async () => {
+  it('offers the voices in the searchable Select with a short style and "Outra voz…" last', async () => {
     await show({})
-    expect(await optionsOf('Voz')).toEqual(['Padrão do modelo', 'Ana · Calm narrator · feminina', 'Puck · Animada', 'Outra voz…'])
-    await pick('Voz', 'Ana · Calm narrator · feminina')
+    expect(await optionsOf('Voz')).toEqual(['Padrão do modelo', 'Ana · Calm', 'Puck · Animada', 'Outra voz…'])
+    await pick('Voz', 'Ana · Calm')
     expect(apply).toHaveBeenCalledWith({ provider: 'gemini', providerSettings: { voice: 'v-ana' } })
 
     // A voice saved outside the list stays kept under "Outra voz…".
@@ -210,7 +210,7 @@ describe('the voice call settings lists', () => {
     expect(await optionsOf('Modelo')).toEqual(['gpt-realtime-2.1-mini', 'gpt-realtime-2.1', 'Outro modelo…'])
     expect((await optionsOf('Voz')).slice(0, 3)).toEqual(['Padrão (marin)', 'marin', 'cedar'])
     expect((await optionsOf('Voz')).at(-1)).toBe('Outra voz…')
-    expect(document.getElementById('root')!.textContent).toContain('documentação dela')
+    expect(document.getElementById('root')!.textContent).not.toContain('documentação dela')
     await pick('Voz', 'cedar')
     expect(apply).toHaveBeenCalledWith({ provider: 'openai', providerSettings: { voice: 'cedar' } })
     await pick('Modelo', 'gpt-realtime-2.1')

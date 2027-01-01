@@ -4386,11 +4386,11 @@ const STYLE_WORDS: Record<VoiceStyle, string> = {
   knowledgeable: 'ui.voiceConversation.style.knowledgeable',
   warm: 'ui.voiceConversation.style.warm'
 }
-const GENDER_WORDS = { female: 'ui.voiceConversation.gender.female', male: 'ui.voiceConversation.gender.male', neutral: 'ui.voiceConversation.gender.neutral' } as const
 export function voiceLabel(v: VoiceOption): string {
-  // A style from the basic list is one of ours, said in the app's language; one the provider wrote, as written.
-  const style = v.style ? (v.style in STYLE_WORDS ? L(STYLE_WORDS[v.style as VoiceStyle]) : v.style) : ''
-  return [v.name, style, v.gender ? L(GENDER_WORDS[v.gender]) : ''].filter(Boolean).join(' · ')
+  // Catalog voices can describe a style in a sentence. The picker uses a single word.
+  const word = v.style?.trim().replace(/^(?:a|an|the|uma?|o|as?)\s+/i, '').match(/[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*/u)?.[0]
+  const style = word && (Object.hasOwn(STYLE_WORDS, word) ? L(STYLE_WORDS[word as VoiceStyle]) : word)
+  return style ? `${v.name} · ${style}` : v.name
 }
 
 type VoicePickerProps = {
@@ -4471,7 +4471,7 @@ export function VoicePicker({ provider, pSettings, options, saving, apply }: Voi
     { value: OWN_VOICE, label: L('ui.voiceConversation.otherVoice') }
   ]
   return (
-    <Field label={L('ui.voiceConversation.voiceNameLabel')} hint={provider === 'openai' ? L('ui.voiceConversation.voiceOpenaiHint') : options.listed.voices ? L('ui.voiceConversation.voiceListedHint') : L('ui.voiceConversation.voiceBasicHint')}>
+    <Field label={L('ui.voiceConversation.voiceNameLabel')}>
       <div className="model-picker">
         <Select
           className="grow"
