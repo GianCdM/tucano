@@ -52,6 +52,7 @@ interface GeminiServerMessage {
     interrupted?: boolean
     turnComplete?: boolean
     inputTranscription?: { text?: string; finished?: boolean }
+    interimInputTranscription?: { text?: string }
     outputTranscription?: { text?: string; finished?: boolean }
     modelTurn?: {
       parts?: Array<{
@@ -270,6 +271,13 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
         this.onEvent?.({ type: 'state', state: 'listening' })
       }
 
+      // Interim updates can revise a hypothesis. Keep them out of the final
+      // transcript accumulator and the relay's transcript-settling logic.
+      if (content.interimInputTranscription?.text !== undefined) {
+        this.resetIdleTimer()
+        this.onEvent?.({ type: 'input-caption', text: content.interimInputTranscription.text })
+      }
+
       if (content.inputTranscription) {
         this.resetIdleTimer()
         // Pieces carry their own spacing (one may end in a space, another cut a word in half): kept raw,
@@ -303,6 +311,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       }
 
       if (content.turnComplete) {
+        this.onEvent?.({ type: 'input-caption', text: '' })
         // Gemini's model turn and its input transcription are independent streams.
         if (!this.waitingRelay.length) {
           this.finishInput()

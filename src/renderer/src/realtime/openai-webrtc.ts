@@ -362,6 +362,9 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
       this.onEvent?.(e)
       return
     }
+    // The history still waits for the input transcript. Playback can already
+    // be audible, so send the reply to the bar on a separate path.
+    this.onEvent?.({ type: 'output-caption', text: e.text })
     this.hold(e, HOLD_REPLY_MS)
   }
 

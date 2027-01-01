@@ -24268,6 +24268,9 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   min-width: 0;
   max-width: 100%;
 }
+.voice-callbar__partial {
+  font-style: italic;
+}
 .voice-callbar__live.is-muted {
   color: var(--text-3);
   font-size: 15px;

@@ -25,6 +25,28 @@ function transcribe(role: 'input' | 'output', pieces: Piece[]): string[] {
 }
 
 describe('joining Gemini transcription pieces', () => {
+  it('publishes revisable captions without adding them to the final transcript', () => {
+    const t = new GeminiWebSocketTransport() as unknown as {
+      onEvent: (e: RealtimeEvent) => void
+      idleTimeoutMs: number
+      handleServerMessage: (msg: unknown) => void
+    }
+    const seen: RealtimeEvent[] = []
+    t.idleTimeoutMs = 0
+    t.onEvent = (event) => seen.push(event)
+    const send = (serverContent: unknown): void => t.handleServerMessage({ serverContent })
+    send({ interimInputTranscription: { text: 'Oi' } })
+    send({ interimInputTranscription: { text: 'Oi Corió', finished: true } })
+    send({ inputTranscription: { text: 'Oi Curió', finished: true } })
+    expect(seen.slice(0, 2)).toEqual([
+      { type: 'input-caption', text: 'Oi' },
+      { type: 'input-caption', text: 'Oi Corió' }
+    ])
+    expect(seen.filter((event) => event.type === 'transcript')).toEqual([
+      { type: 'transcript', role: 'user', text: 'Oi Curió', final: true }
+    ])
+  })
+
   it('keeps the space a piece ends with', () => {
     const seen = transcribe('output', [
       { text: 'Olá, Gian! ' },

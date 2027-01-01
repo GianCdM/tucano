@@ -24,6 +24,8 @@ export interface CallView {
   muted: boolean
   typing: boolean
   userSpeaking: boolean
+  inputCaption?: { text: string; final: boolean }
+  outputCaption?: string
   items: CallLine[]
   waits: CallWait[]
   elapsedSec: number

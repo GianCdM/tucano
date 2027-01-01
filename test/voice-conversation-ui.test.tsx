@@ -259,19 +259,20 @@ describe('VoiceConversation UI', () => {
       expect(connecting).not.toContain('voice-callbar__caption')
     })
 
-    it('keeps the latest user caption while Curió speaks and after the transcript is finalized', () => {
+    it('shows current user hypotheses and the spoken reply while completed user turns leave the bar', () => {
       setLang('pt')
-      const line = { id: 1, role: 'user' as const, text: 'Esta é a minha legenda', final: false }
-      const reply = { id: 2, role: 'assistant' as const, text: 'Estou ouvindo', final: false }
-      call({ state: 'speaking', items: [line, reply] })
+      const line = { id: 1, role: 'user' as const, text: 'Esta é a minha legenda', final: true }
+      call({ userSpeaking: true, inputCaption: { text: 'Nova frase parcial', final: false }, items: [line] })
       const partial = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
-      expect(partial).toContain('Esta é a minha legenda')
-      expect(partial).toContain('voice-transcript__cursor')
+      expect(partial).toContain('Nova frase parcial')
+      expect(partial).toContain('voice-callbar__partial')
+      expect(partial).not.toContain(line.text)
 
-      call({ state: 'speaking', items: [{ ...line, final: true }, reply] })
-      const final = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
-      expect(final).toContain('Esta é a minha legenda')
-      expect(final).not.toContain('voice-transcript__cursor')
+      call({ state: 'speaking', muted: true, outputCaption: 'Resposta em voz alta', items: [line] })
+      const reply = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(reply).toContain('Resposta em voz alta')
+      expect(reply).toContain('voice-glow is-speak is-muted')
+      expect(reply).not.toContain(line.text)
     })
 
     it('shows who it waits on, Curió speaking, and the field with the mic paused while typing', () => {

@@ -216,6 +216,8 @@ export interface RealtimeSession {
   muted: boolean
   typing: boolean
   userSpeaking: boolean
+  inputCaption?: CallView['inputCaption']
+  outputCaption?: string
   items: TranscriptItem[]
   pendingRuns: PendingAgentRun[]
   elapsedSec: number
@@ -243,6 +245,9 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const [muted, setMuted] = useState(false)
   const [typing, setTypingState] = useState(false)
   const [userSpeaking, setUserSpeaking] = useState(false)
+  const [inputCaption, setInputCaption] = useState<CallView['inputCaption']>()
+  const [outputCaption, setOutputCaption] = useState<string>()
+  const speakingRef = useRef(false)
   const [items, setItems] = useState<TranscriptItem[]>([])
   const [pendingRuns, setPendingRuns] = useState<PendingAgentRun[]>([])
   const [elapsedSec, setElapsedSec] = useState(0)
@@ -303,6 +308,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     (ev: RealtimeEvent) => {
       if (ev.type === 'state') {
         setState(ev.state)
+        speakingRef.current = ev.state === 'speaking'
         if (ev.reason) setReason(ev.reason)
         const cue = stateCue(ev.state, ev.reason, joinedRef.current)
         if (ev.state === 'listening') joinedRef.current = true
@@ -324,7 +330,11 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         // and bridge short gaps so a quiet syllable or a single sample can't flicker.
         if (!mutedRef.current && ev.input >= (speechTimer.current === null ? 0.10 : 0.065)) {
           if (speechTimer.current !== null) clearTimeout(speechTimer.current)
-          else setUserSpeaking(true)
+          else {
+            setUserSpeaking(true)
+            setInputCaption((caption) => caption?.final ? undefined : caption)
+            if (!speakingRef.current) setOutputCaption(undefined)
+          }
           speechTimer.current = setTimeout(stopSpeech, 430)
         }
         return
@@ -333,9 +343,20 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         setError(ev.message)
         return
       }
+      if (ev.type === 'input-caption') {
+        const text = ev.text.trim()
+        setInputCaption((prev) => text ? { text, final: false } : prev?.final ? prev : undefined)
+        return
+      }
+      if (ev.type === 'output-caption') {
+        setOutputCaption(ev.text.trim())
+        return
+      }
       if (ev.type === 'transcript') {
         const clean = ev.text.trim()
         if (!clean) return
+        if (ev.role === 'assistant') setOutputCaption(clean)
+        else if (ev.final) setInputCaption(activeConvIdRef.current ? undefined : { text: clean, final: true })
         setItems((prev) => mergeTranscript(prev, { role: ev.role, text: clean, final: ev.final }, () => nextIdRef.current++))
         if (ev.final && activeConvIdRef.current) {
           persistTurn(activeConvIdRef.current, ev.role, clean)
@@ -412,6 +433,8 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     setElapsedSec(0)
     stopSpeech()
     setItems([])
+    setInputCaption(undefined)
+    setOutputCaption(undefined)
     setState('connecting')
     try {
       const grant = await realtimeStart(conversationId, conversationId === undefined)
@@ -523,11 +546,13 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     const clean = text.trim()
     if (!clean || !transportRef.current) return
     if (activeConvIdRef.current) persistTurn(activeConvIdRef.current, 'user', clean)
+    setInputCaption(undefined)
+    setOutputCaption(undefined)
     transportRef.current.injectNote(clean, { userInput: true })
     setItems((prev) => [...prev, { id: nextIdRef.current++, role: 'user', text: clean, final: true }])
   }, [persistTurn])
 
-  return { state, reason, error, muted, typing, userSpeaking, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText }
+  return { state, reason, error, muted, typing, userSpeaking, inputCaption, outputCaption, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText }
 }
 
 // Where a call talks, as the person reads it: the agent's name in a DM, #name in a channel.
@@ -587,7 +612,7 @@ export function VoiceCallHost(): ReactNode {
 function VoiceCallSession({ callKey, conversationId }: { callKey: number; conversationId?: string }): ReactNode {
   const s = useRealtimeSession(conversationId)
   const agents = useStore((st) => st.agents)
-  const { state, reason, error, muted, typing, userSpeaking, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText } = s
+  const { state, reason, error, muted, typing, userSpeaking, inputCaption, outputCaption, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText } = s
 
   useEffect(() => {
     const waits = pendingRuns.map((p) => ({
@@ -597,10 +622,10 @@ function VoiceCallSession({ callKey, conversationId }: { callKey: number; conver
     }))
     publishCall(
       callKey,
-      { state, ...(reason ? { reason } : {}), error, muted, typing, userSpeaking, items, waits, elapsedSec, sessionId },
+      { state, ...(reason ? { reason } : {}), error, muted, typing, userSpeaking, inputCaption, outputCaption, items, waits, elapsedSec, sessionId },
       { end: () => (state === 'closed' ? clearCall() : hangUp('user')), toggleMute, setTyping, sendText }
     )
-  }, [agents, callKey, elapsedSec, error, hangUp, items, userSpeaking, muted, pendingRuns, reason, sendText, sessionId, setTyping, state, toggleMute, typing])
+  }, [agents, callKey, elapsedSec, error, hangUp, inputCaption, outputCaption, items, userSpeaking, muted, pendingRuns, reason, sendText, sessionId, setTyping, state, toggleMute, typing])
 
   // Over without a problem (hung up, Eco said goodbye, silence): the composer comes back, with a line
   // saying how long it was. A failure stays on the bar, with what went wrong and a way to settings.
@@ -658,9 +683,11 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
   const text = phaseText(phase, view)
   const assistant = L('ui.voiceConversation.assistant')
   const typing = phase === 'type'
-  // Provider streams may overlap and some deliver only a final line. Keep the latest user caption
-  // visible across those transitions, even when the assistant starts speaking.
-  const hearing = view?.items.findLast((item) => item.role === 'user')
+  const latestInput = view?.items.findLast((item) => item.role === 'user')
+  // Only a preview keeps a final user caption because it has no chat history.
+  const hearing = phase === 'speak'
+    ? view?.outputCaption && { text: view.outputCaption, final: true }
+    : view?.inputCaption ?? (latestInput?.final === false ? latestInput : undefined)
   const wait = view?.waits.find((p) => !p.background)
   const background = [...new Set(view?.waits.filter((p) => p.background).map((p) => p.name))]
 
@@ -737,7 +764,7 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
         ) : (
           <div className={hearing ? 'voice-callbar__live' : 'voice-callbar__live is-muted'} aria-live="polite">
             {hearing ? (
-              <div>
+              <div className={!hearing.final ? 'voice-callbar__partial' : undefined}>
                 {hearing.text}
                 {!hearing.final && <span className="voice-transcript__cursor" aria-hidden />}
               </div>

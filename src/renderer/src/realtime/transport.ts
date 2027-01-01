@@ -9,6 +9,7 @@ export type RealtimeEvent =
   | { type: 'state'; state: RealtimeState; reason?: string }
   | { type: 'level'; input: number; output: number }
   | { type: 'transcript'; role: 'user' | 'assistant'; text: string; final: boolean }
+  | { type: 'input-caption' | 'output-caption'; text: string }
   | { type: 'interrupted' }
   | { type: 'tool_call'; callId: string; name: string; args: Record<string, unknown> }
   | { type: 'error'; message: string; fatal: boolean }
