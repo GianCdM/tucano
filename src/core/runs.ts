@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { L, locale } from '../shared/lang'
+import { REALTIME_CONVERSATION_NAME } from '../shared/realtime'
 import { formatVoiceRelayBrief, MAX_SPOKEN_LENGTH, VOICE_REPLY, voiceReplyTool } from './realtime/relay'
 import { monthlyCeiling } from '../shared/limits'
 import { friendly, toolLabel } from '../shared/errors'
@@ -863,7 +864,8 @@ export class Runner {
     const { db, emit } = this.deps
     const conv = db.conversation(conversationId)
     // "/objetivo …" from before: every message now runs until it's done, so it reads as the message itself.
-    const typed = opts.voiceRelayFrom ? text.trim() : withoutGoal(text.trim())
+    const spoken = !!opts.voiceRelayBrief?.original
+    const typed = opts.voiceRelayFrom || spoken ? text.trim() : withoutGoal(text.trim())
     const pictures = this.deps.dataDir ? images.filter((i) => IMAGE_MIMES.includes(i.mime)).slice(0, MAX_IMAGES_PER_MESSAGE) : []
     const docs = this.deps.dataDir ? (opts.files ?? []).filter((f) => typeof f?.name === 'string' && typeof f.data === 'string' && f.data.length > 0).slice(0, MAX_FILES_PER_MESSAGE) : []
     if (!conv) return
@@ -887,7 +889,7 @@ export class Runner {
     // call, as when it was sent, and nothing is posted. It answers no question: that was done the first time.
     const edited = opts.again ? db.message(opts.again.id) : undefined
     if (opts.again && !edited) return
-    let asked = edited ? undefined : opts.answers ? (named?.conversationId === conv.id ? named : undefined) : opts.voiceRelayFrom ? undefined : this.pendingQuestion(conv.id, thread)
+    let asked = edited ? undefined : opts.answers ? (named?.conversationId === conv.id ? named : undefined) : (opts.voiceRelayFrom || spoken) ? undefined : this.pendingQuestion(conv.id, thread)
     // With more than one person here, a group's agents do something only when called with @ (decisions
     // 21, 22 and 24 of the team mode): no router, nothing told to whoever waits, and an answer to an
     // agent's question names it too, unless it comes from its card. Their answers go in the thread of
@@ -934,7 +936,7 @@ export class Runner {
     // (a routine's, say) goes on where it was asked.
     // A conversation between two people stays a chat: its agent answers below, as before.
     // Unlike a typed Tuca DM, one voice call may start several independent jobs here.
-    const replyIn = thread ?? (opts.voiceRelayFrom || conv.threads || (team && !conv.pair && !asked) ? mine.id : undefined)
+    const replyIn = thread ?? (opts.voiceRelayFrom || spoken || conv.threads || (team && !conv.pair && !asked) ? mine.id : undefined)
     for (const img of pictures) this.keepImage(mine, img)
     const reading = docs.map((f) => this.keepFile(mine, f))
     if (!edited) {
@@ -942,18 +944,20 @@ export class Runner {
       emit({ type: 'message', message: mine })
     }
     const rev = this.revision(mine.id)
-    const calledPeople = opts.voiceRelayFrom ? [] : this.callPeople(conv, mine, writer.name, writer.id, typed, opts.again?.before) // what they wrote: an option's label never calls anyone
+    const calledPeople = opts.voiceRelayFrom || spoken ? [] : this.callPeople(conv, mine, writer.name, writer.id, typed, opts.again?.before) // what they wrote: an option's label never calls anyone
     if (confirmed !== undefined && q) return this.confirm(q.id, confirmed, writer)
 
     // A conversation between two people has no agents of its own: either of them calls one in with @, among
     // the ones both may ask. What they write to each other is told to the other, as a message is.
-    const members = conv.pair ? this.pairAgents(conv) : this.members(conv)
+    const members = this.voiceMembers(conv, mine)
     if (conv.pair && !calledPeople.length) {
       const other = conv.people?.find((p) => p.id !== writer.id && db.person(p.id))
       if (other) this.deps.notify?.(writer.name, snip(typed, 140), conv.id, undefined, thread, [other.id])
     }
     const may = agentsFor(db, writer, members) // a restricted member never calls an agent they can't see, by name or through the router
-    let responders = mentioned(typed, may).slice(0, MAX_MENTIONS) // what I wrote: an option's label never calls anyone
+    let responders = spoken
+      ? may.filter((a) => a.id === mine.voiceRelayBrief?.agentId)
+      : mentioned(typed, may).slice(0, MAX_MENTIONS) // what I wrote: an option's label never calls anyone
 
     // Answered for the person it was asked (by an admin, whoever covers for them, the requester past
     // the deadline): the agent is told so in so many words.
@@ -1022,12 +1026,12 @@ export class Runner {
     // Between two people, a message that calls no agent is just theirs: no one answers, nothing is said about it.
     if (conv.pair && responders.length === 0) return
     // Written to a person (@Ana) and to no agent: it's for them, not the agents (below).
-    const toPeople = calledPeople.length > 0 || (db.people().length > 1 && toPeopleOnly(typed, db.people({ removed: true }), db.agents()))
+    const toPeople = calledPeople.length > 0 || (!spoken && db.people().length > 1 && toPeopleOnly(typed, db.people({ removed: true }), db.agents()))
     // No agent called in a group with more than one person: it's the people's, and nothing is said about it.
     const quiet = team && responders.length === 0
     if (quiet && !toPeople) return
     // Written to an agent that is still studying (its DM, or its @): the person hears it answers once it's done.
-    const away = conv.pair ? [] : conv.members.map((id) => db.agent(id)).filter((a): a is Agent => !!a && !a.archived && studying(a))
+    const away = conv.pair || spoken ? [] : conv.members.map((id) => db.agent(id)).filter((a): a is Agent => !!a && !a.archived && studying(a))
     const called = away.filter((a) => conv.kind === 'dm' || mentioned(typed, [a]).length > 0)
     if (called.length) {
       this.post(conv.id, replyIn, L('core.runs.nameIsStillStudying', { name: called.map((a) => a.name).join(', ') }))
@@ -1051,7 +1055,7 @@ export class Runner {
     }
     // In a request's thread, what a person writes is for whoever is doing it: the router doesn't pick
     // someone else there, and what they say becomes part of the work that goes back to whoever asked.
-    const doing = responders.length === 0 && thread && !team ? db.delegationAt(thread) : undefined
+    const doing = !spoken && responders.length === 0 && thread && !team ? db.delegationAt(thread) : undefined
     const doer = doing ? may.find((a) => a.id === doing.to) : undefined
     if (doer) responders = [doer]
     if (!asked && typed) this.tellColleagues(conv, thread, writer, responders.length ? responders : conv.kind === 'dm' ? may : [], typed)
@@ -1059,7 +1063,7 @@ export class Runner {
     // the reply's next tool call, instead of a second reply of the same agent beside it that knows
     // nothing of what the first one is doing ("stop everything" answered by a new reply while the one
     // working went on). The message stays posted; if the reply ends before reading it, it gets its own.
-    if (thread && !asked && pictures.length === 0 && docs.length === 0 && body) {
+    if (thread && !spoken && !asked && pictures.length === 0 && docs.length === 0 && body) {
       if (responders.length) {
         this.waitingMark(mine.id) // on screen as any other on its way, and picked up again if the app closes now
         await this.rootPicked(conv.id, thread)
@@ -1116,6 +1120,21 @@ export class Runner {
   }
 
 
+  private voiceMembers(conv: Conversation, message: Message): Agent[] {
+    if (conv.pair) return this.pairAgents(conv)
+    const members = this.members(conv)
+    if (!message.voiceRelayBrief?.original) return members
+    const { db } = this.deps
+    const selected = message.voiceRelayBrief.agentId
+    if (selected) {
+      const agent = db.agent(selected)
+      return agent && !agent.archived ? [agent] : []
+    }
+    return conv.name === REALTIME_CONVERSATION_NAME
+      ? db.agents().filter((a) => !a.archived && a.kind !== 'tuca')
+      : members.filter((a) => a.kind !== 'tuca')
+  }
+
   // A prompt that was waiting its turn when the app closed: its message is here, its reply never started
   // (db.ts, queuedMessages). Each one goes in the order I wrote them, after whatever runs there now.
   async resumeQueued(): Promise<void> {
@@ -1124,15 +1143,20 @@ export class Runner {
     const cap = await this.repliesAtOnce()
     for (const m of db.queuedMessages()) {
       const conv = db.conversation(m.conversationId)
-      const members = conv ? this.members(conv) : []
-      if (!conv || !members.length || m.author.kind !== 'person') continue
-      const named = mentioned(m.text, members).slice(0, MAX_MENTIONS)
+      if (!conv || m.author.kind !== 'person') continue
+      const spoken = !!m.voiceRelayBrief?.original
+      const writer = spoken ? db.person(m.author.id) : undefined
+      const members = spoken ? writer ? agentsFor(db, writer, this.voiceMembers(conv, m)) : [] : this.members(conv)
+      if (!members.length) continue
+      const named = spoken
+        ? members.filter((a) => a.id === m.voiceRelayBrief?.agentId)
+        : mentioned(m.text, members).slice(0, MAX_MENTIONS)
       // With more than one person, a group's agents answer only when called, in the message's thread (send).
       const team = conv.kind === 'channel' && db.severalPeople()
       if (team && !named.length) continue
-      const threadId = m.threadId ?? (m.voiceRelayFrom || (team && !conv.pair) || conv.threads ? m.id : undefined)
+      const threadId = m.threadId ?? (m.voiceRelayFrom || m.voiceRelayBrief?.original || (team && !conv.pair) || conv.threads ? m.id : undefined)
       const rev = this.revision(m.id)
-      if (!named.length && conv.kind !== 'dm' && members.length > 1) this.runIn(conv.id, () => this.routeAndRun(conv, members, m.threadId, m.id, true), m, cap)
+      if (!named.length && conv.kind !== 'dm' && members.length > 1) this.runIn(conv.id, () => this.routeAndRun(conv, members, spoken ? threadId : m.threadId, m.id, true), m, cap)
       else for (const agent of named.length ? named : members) this.runIn(conv.id, () => this.startReply(agent, conv, { depth: 1, ...(threadId ? { threadId } : {}), replyTo: m.id, rev }, { urgent: true, parallel: true }), m, cap)
     }
   }

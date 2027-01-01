@@ -14,10 +14,11 @@ export function buildRealtimeTools(useTuca = false): RealtimeToolDecl[] {
           type: 'object',
           properties: {
             intent: { type: 'string', description: L('core.realtime.tool.relay.intent') },
+            agent: { type: 'string', description: L('core.realtime.tool.handoff.requestedAgent') },
             conversation_id: { type: 'string', description: L('core.realtime.tool.relay.conversationId') },
             thread_id: { type: 'string', description: L('core.realtime.tool.relay.threadId') },
             context: { type: 'string', description: L('core.realtime.tool.relay.context') },
-            answer: { type: 'boolean', description: L('core.realtime.tool.relay.answer') }
+            text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') }
           }
         }
       }
@@ -27,11 +28,10 @@ export function buildRealtimeTools(useTuca = false): RealtimeToolDecl[] {
         parameters: {
           type: 'object',
           properties: {
-            to: { type: 'string', description: L('core.realtime.tool.sendMessage.target') },
+            agent: { type: 'string', description: L('core.realtime.tool.handoff.requestedAgent') },
             text: { type: 'string', description: L('core.realtime.tool.sendMessage.text') },
             agents: { type: 'array', items: { type: 'string' }, description: L('core.realtime.tool.sendMessage.agents') }
-          },
-          required: ['to', 'text']
+          }
         }
       }
 

@@ -42,6 +42,7 @@ export interface CallControls {
 
 interface CallSnapshot {
   conversationId?: string // Settings previews have no conversation
+  threadId?: string
   key: number // a new call in the same place still starts fresh
   view?: CallView
 }
@@ -52,8 +53,8 @@ let seq = 0
 const listeners = new Set<() => void>()
 const emit = (): void => listeners.forEach((l) => l())
 
-export function startCall(conversationId?: string): number {
-  snapshot = { conversationId, key: ++seq }
+export function startCall(conversationId?: string, threadId?: string): number {
+  snapshot = { conversationId, threadId, key: ++seq }
   controls = null
   emit()
   return seq

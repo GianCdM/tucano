@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildRealtimeContext, buildRealtimeTools, geminiProvider, requestState, selectRecentTurns, type VoiceRequest } from '../src/core/realtime'
-import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeOptions, type RealtimeSessionGrant } from '../src/shared/realtime'
+import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeOptions, type RealtimeSessionGrant, type RealtimeToolResult } from '../src/shared/realtime'
 import { voiceLocalTime } from '../src/shared/realtime-clock'
 import { setLang } from '../src/shared/lang'
 import type { Agent, Message, Settings } from '../src/shared/types'
@@ -40,9 +40,9 @@ describe('realtime voice helpers', () => {
 
   it('localizes live voice tool descriptions with the active language', () => {
     setLang('pt')
-    expect(buildRealtimeTools()[0]?.description).toContain('Envia')
+    expect(buildRealtimeTools()[0]?.description).toContain('onde a chamada começou')
     setLang('en')
-    expect(buildRealtimeTools()[0]?.description).toContain('Sends')
+    expect(buildRealtimeTools()[0]?.description).toContain('where the call started')
   })
 
   it('builds flat Live-API-safe declarations independently of the MCP', () => {
@@ -524,100 +524,51 @@ describe('realtime RPC integration in core', () => {
       expect(typed?.text.endsWith('…')).toBe(true)
     })
 
-    // In a channel only a named agent answers (with more than one person the router stays out), so a
-    // request sent there without one was posted and answered by no one, while Curió said it was monitoring.
-    type SendRes = { ok: boolean; error?: string; output?: { called?: string[] }; dispatched?: Array<{ conversationId: string; targetName: string; agentId?: string; agentName?: string; messageId: string }> }
-    const noOne = await client.call<SendRes>('realtimeCallTool', {
-      conversationId: grant.conversationId,
-      name: 'send_message',
-      args: { to: '#pesquisa', text: 'Pesquise o tema X' }
-    })
-    expect(noOne.ok).toBe(false)
-    expect(noOne.error).toContain('has no agents')
-
-    const team = await client.call<Snapshot>('snapshot', {})
-    const [helper, other] = team.agents.filter((a) => a.kind !== 'tuca' && !a.archived)
+    const workspace = await client.call<Snapshot>('snapshot', {})
+    const [helper, other] = workspace.agents.filter((a) => a.kind !== 'tuca' && !a.archived)
     expect(helper && other).toBeTruthy()
     const teamId = await client.call<string>('createChannel', { name: 'time', agentIds: [helper!.id, other!.id] })
     const teamGrant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: teamId })
     expect(teamGrant.systemPrompt).toContain('Agentes deste canal')
     expect(teamGrant.systemPrompt).toContain(helper!.name)
+    const ask = async (place: RealtimeSessionGrant, text: string, args = {}) => {
+      const { conversationId, sessionId } = place
+      await client.call('realtimeRecordTurn', { conversationId, sessionId, role: 'user', text })
+      return client.call<RealtimeToolResult>('realtimeCallTool', { conversationId, sessionId, name: 'send_message', args })
+    }
 
-    const unnamed = await client.call<SendRes>('realtimeCallTool', {
-      conversationId: teamId,
-      name: 'send_message',
-      args: { to: '#time', text: 'Faz um teste aqui no canal' }
-    })
-    expect(unnamed.ok).toBe(false)
-    expect(unnamed.error).toContain('none was')
-    expect(unnamed.error).toContain(`@${helper!.handle}`)
-
-    const stranger = await client.call<SendRes>('realtimeCallTool', {
-      conversationId: teamId,
-      name: 'send_message',
-      args: { to: '#time', text: 'Faz um teste', agents: ['Fulano'] }
-    })
-    expect(stranger.ok).toBe(false)
-    expect(stranger.error).toContain('Fulano is not in #time')
-
-    const named = await client.call<SendRes>('realtimeCallTool', {
-      conversationId: teamId,
-      name: 'send_message',
-      args: { to: '#time', text: 'Faz um teste aqui no canal', agents: [helper!.name] }
-    })
+    const named = await ask(teamGrant, 'Faz um teste aqui no canal', { agent: helper!.name })
     expect(named.ok).toBe(true)
-    expect(named.output?.called).toEqual([helper!.name])
-    expect(named.dispatched).toEqual([expect.objectContaining({ conversationId: teamId, targetName: '#time', agentId: helper!.id, agentName: helper!.name })])
-    // The request reaches the channel naming who answers, so it is called even when the router stays out.
-    await vi.waitFor(async () => {
-      const after = await client.call<Snapshot>('snapshot', {})
-      expect(after.messages.find((m) => m.id === named.dispatched![0]!.messageId)?.text).toBe(`@${helper!.handle} Faz um teste aqui no canal`)
-    })
-
-    // A new call is told the request was answered, with nothing left open: it only had the spoken lines
-    // before, and kept saying it was waiting on answered requests. (With one person the reply is in the
-    // channel; with more, in the request's thread: read_conversation is checked for that below.)
     const requestId = named.dispatched![0]!.messageId
+    expect(named.dispatched![0]).toMatchObject({ conversationId: teamId, threadId: requestId, agentId: helper!.id })
     await vi.waitFor(async () => {
       const after = await client.call<Snapshot>('snapshot', {})
+      expect(after.messages.find((m) => m.id === requestId)?.text).toBe('Faz um teste aqui no canal')
       const reply = after.messages.find((m) => m.run?.replyTo === requestId && m.author.kind === 'agent')
-      expect(reply?.run?.status).toBe('done')
+      expect(reply).toMatchObject({ threadId: requestId, run: { status: 'done' } })
     }, { timeout: 20_000 })
     const again = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: teamId })
     expect(again.systemPrompt).toContain('situação real agora')
-    expect(again.systemPrompt).toContain(`para ${helper!.name} em #time: "@${helper!.handle} Faz um teste aqui no canal" → respondeu:`)
+    expect(again.systemPrompt).toContain(`para ${helper!.name} em #time: "Faz um teste aqui no canal" → respondeu:`)
     expect(again.openRequests?.some((r) => r.messageId === requestId)).toBe(false)
 
-    // Reading a channel shows thread replies, marked with what they answer: Curió said nobody had answered
-    // while the reply sat in the thread.
     await client.call('sendMessage', { conversationId: teamId, text: 'Resposta na thread', threadId: requestId })
-    await vi.waitFor(async () => {
-      const readTeam = await client.call<ToolRes>('realtimeCallTool', { conversationId: teamId, name: 'read_conversation', args: { conversation: '#time' } })
-      expect(said<{ messages: Array<{ text: string; thread?: string }> }>(readTeam).messages).toContainEqual(expect.objectContaining({ text: 'Resposta na thread', thread: requestId }))
+    const readTeam = await client.call<ToolRes>('realtimeCallTool', {
+      conversationId: teamId, name: 'read_conversation', args: { conversation: '#time', thread: requestId }
     })
+    expect(said<{ messages: Array<{ text: string }> }>(readTeam).messages).toContainEqual(expect.objectContaining({ text: 'Resposta na thread' }))
 
-    // A handle already in the text counts as named, and is not written twice.
-    const inText = await client.call<SendRes>('realtimeCallTool', {
-      conversationId: teamId,
-      name: 'send_message',
-      args: { to: '#time', text: `@${other!.handle} e mais um teste` }
-    })
-    expect(inText.ok).toBe(true)
-    expect(inText.dispatched?.map((d) => d.agentId)).toEqual([other!.id])
+    const inText = await ask(again, `@${other!.handle} e mais um teste`)
+    expect(inText.dispatched?.[0]).toMatchObject({ conversationId: teamId, agentId: other!.id })
 
-    // A DM is its agent's: nothing to name.
-    const dm = await client.call<SendRes>('realtimeCallTool', {
-      conversationId: teamId,
-      name: 'send_message',
-      args: { to: `@${helper!.handle}`, text: 'Oi' }
-    })
-    expect(dm.ok).toBe(true)
-    expect(dm.dispatched).toEqual([expect.objectContaining({ agentId: helper!.id })])
+    const dmId = await client.call<string>('openDm', { agentId: helper!.id })
+    const dmCall = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: dmId })
+    const dm = await ask(dmCall, 'Oi')
+    expect(dm.dispatched?.[0]).toMatchObject({ conversationId: dmId, agentId: helper!.id })
 
     // The case from the tablet: a call opened in the DM of an agent with a task the person typed to it.
     // The task is context for whom it was sent to, not a turn of the call, and what the agent is on can
     // be checked on the spot.
-    const dmId = dm.dispatched![0]!.conversationId
     const helperIdle = async (): Promise<void> => {
       const now = await client.call<Snapshot>('snapshot', {})
       expect(now.messages.some((m) => m.author.kind === 'agent' && m.author.id === helper!.id && m.run?.status === 'working')).toBe(false)

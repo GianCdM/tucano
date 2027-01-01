@@ -112,6 +112,35 @@ it('keeps a long count active across a network gap, turn completion and idle exp
   }
 })
 
+it('stops queued playback as soon as the microphone hears the person', async () => {
+  vi.useFakeTimers()
+  vi.mocked(routeThroughWebRtc).mockResolvedValue({ close: vi.fn() })
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } })
+  vi.stubGlobal('AudioContext', FakeAudioContext)
+  vi.stubGlobal('WebSocket', FakeSocket)
+  const transport = new GeminiWebSocketTransport()
+  const connected = transport.connect(grant, vi.fn())
+  await Promise.resolve()
+  const send = (message: unknown) => FakeSocket.instance.onmessage!({ data: JSON.stringify(message) })
+  try {
+    await send({ setupComplete: {} })
+    await connected
+    const [output, input] = FakeAudioContext.instances
+    const chunk = { serverContent: { modelTurn: { parts: [{ inlineData: {
+      mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(4800).toString('base64')
+    } }] } } }
+    await send(chunk)
+    const source = output!.createBufferSource.mock.results[0]!.value
+    input!.processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.2) } })
+    expect(source.stop).toHaveBeenCalledOnce()
+    await send(chunk)
+    expect(output!.createBufferSource).toHaveBeenCalledOnce()
+  } finally {
+    transport.disconnect()
+    await vi.runAllTimersAsync()
+  }
+})
+
 it('waits for the local playback route and uses native contexts while keeping the Gemini PCM rates', async () => {
   vi.useFakeTimers()
   const mic = { getTracks: () => [{ stop: vi.fn() }] }
@@ -154,6 +183,7 @@ it('waits for the local playback route and uses native contexts while keeping th
     expect(pcm.length / 2).toBe(160)
     expect(Array.from({ length: 160 }, (_, i) => pcm.readInt16LE(i * 2))).toEqual(Array(160).fill(16_383))
 
+    vi.advanceTimersByTime(251)
     await ws.onmessage!({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [
       { inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AAA=' } }
     ] } } }) })

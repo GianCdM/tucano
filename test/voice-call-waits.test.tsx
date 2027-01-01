@@ -125,6 +125,16 @@ describe('a request concludes when its work does', () => {
   const name = (id: string): string | undefined => (id === 'nina' ? 'Nina' : undefined)
   const reply = (id: string, text: string, status: string, at: number): Message => ({ id, conversationId: 'dm-nina', author: { kind: 'agent', id: 'nina' }, text, at, run: { status, job: 'req', replyTo: 'req' } as unknown as Message['run'] })
 
+  it('reads only the reply to the request when the thread has other jobs', () => {
+    const request = { ...p, threadId: 'channel-thread' }
+    const match = { ...reply('answer', 'The dates match.', 'done', 2_000), threadId: request.threadId }
+    const other = { ...reply('other', 'Unrelated.', 'done', 3_000), threadId: request.threadId }
+    other.run = { ...other.run!, job: 'other-job', replyTo: 'other-request' }
+    const result = checkPending([request], { 'dm-nina': [match, other] }, name, 4_000, new Set(), () => 'done')
+    expect(result.notes).toEqual([expect.stringContaining('The dates match.')])
+    expect(result.remaining).toEqual([])
+  })
+
   it('reads the Tuca’s spoken reply only after the associated job ends', () => {
     const progress = reply('progress', 'Working on it.', 'done', 24_000)
     const final = reply('final', 'Long written response; only in chat.', 'done', 26_000)

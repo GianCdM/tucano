@@ -118,6 +118,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private activeSources = new Set<AudioBufferSourceNode>()
   private nextPlayTime = 0
   private outputStarted = false
+  private lastMicSpeechAt = -Infinity
+  private discardOutput = false
   private muted = false
   private closed = false
   private setupDone = false
@@ -281,7 +283,17 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       if (this.muted) return
       const data = e.inputBuffer.getChannelData(0)
       const { b64, rms } = floatToPcm16Base64(resample(data))
-      if (rms >= SPEECH_RMS_THRESHOLD) this.resetIdleTimer()
+      if (rms >= SPEECH_RMS_THRESHOLD) {
+        this.lastMicSpeechAt = Date.now()
+        this.resetIdleTimer()
+        if (this.outputStarted || this.activeSources.size) {
+          this.discardOutput = this.outputStarted
+          this.outputStarted = false
+          this.flushPlayback()
+          this.onEvent?.({ type: 'interrupted' })
+          this.playbackEnded()
+        }
+      }
       this.inputLevel = Math.min(1, rms * 6)
       this.emitLevels()
       this.ws.send(
@@ -305,6 +317,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     if (content) {
       if (content.interrupted) {
         this.outputStarted = false
+        this.discardOutput = false
         this.flushPlayback()
         this.onEvent?.({ type: 'interrupted' })
         this.playbackEnded()
@@ -345,13 +358,15 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       for (const part of parts) {
         if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/pcm')) {
           this.resetIdleTimer()
-          this.enqueuePcm(part.inlineData.data)
+          if (Date.now() - this.lastMicSpeechAt < 250) this.discardOutput = true
+          if (!this.discardOutput) this.enqueuePcm(part.inlineData.data)
         }
       }
 
       if (content.turnComplete) {
         const hadAudio = this.outputStarted
         this.outputStarted = false
+        this.discardOutput = false
         this.onEvent?.({ type: 'input-caption', text: '' })
         // Gemini's model turn and its input transcription are independent streams.
         if (!this.waitingRelay.length) {
@@ -376,7 +391,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       for (const fc of valid) {
         this.callNames.set(fc.id, fc.name)
         const call = { type: 'tool_call' as const, callId: fc.id, name: fc.name, args: fc.args ?? {} }
-        if (fc.name !== 'relay_to_tuca') this.onEvent?.(call)
+        if (fc.name !== 'relay_to_tuca' && fc.name !== 'send_message') this.onEvent?.(call)
         else if (this.inputFinal && !this.lastInputText) {
           this.inputFinal = false
           this.onEvent?.(call)

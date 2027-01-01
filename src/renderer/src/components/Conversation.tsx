@@ -227,14 +227,16 @@ export function ConversationView({ id }: { id: string }): ReactNode {
   const leve = useStore(isLeve)
   const askedKey = useStore((s) => (chat ? all.filter((m) => isRequestRow(s, m)).map((m) => m.id).join(',') : ''))
   const asked = useMemo(() => new Set(askedKey ? askedKey.split(',') : []), [askedKey])
+  const voiceRoots = useMemo(() => new Set(all.filter((m) => m.voiceRelayBrief?.original).map((m) => m.id)), [all])
+  const threaded = useMemo(() => new Set([...(!leve ? asked : []), ...voiceRoots]), [asked, leve, voiceRoots])
   // The index, not its Map: useStore's shallow compare finds no keys in a Map and would keep the first one.
   const { replies } = useStore((s) => conversationIndex(s, id))
   // Direct replies still read in order in a DM. Work another agent asked for stays under its own request.
   const timeline = useMemo(() => {
     if (!chat) return all
     const direct = all.filter((m) => !asked.has(m.id))
-    return asSaid([...(leve ? direct : all), ...direct.flatMap((m) => replies.get(m.id) ?? [])])
-  }, [chat, leve, all, asked, replies])
+    return asSaid([...(leve ? direct : all), ...direct.flatMap((m) => voiceRoots.has(m.id) ? [] : replies.get(m.id) ?? [])])
+  }, [chat, leve, all, asked, replies, voiceRoots])
   const older = useStore((s) => !!s.history[id])
   const focus = useStore((s) => (s.view?.kind === 'conversation' && s.view.id === id ? s.view.message : undefined))
   // Opened on a message from before what's here (a routine's run, a report): it comes first.
@@ -249,7 +251,7 @@ export function ConversationView({ id }: { id: string }): ReactNode {
   // The count is what makes pressing the same one again move again.
   const [jump, setJump] = useState<{ id: string; rootId?: string; n: number } | null>(null)
   const onJump = (messageId: string, threadId?: string): void => {
-    const into = threadId && (!chat || (!leve && asked.has(threadId))) ? threadId : undefined
+    const into = threadId && (!chat || threaded.has(threadId)) ? threadId : undefined
     if (into) openThread(into)
     setJump((j) => ({ id: messageId, ...(into ? { rootId: into } : {}), n: (j?.n ?? 0) + 1 }))
   }
@@ -397,7 +399,7 @@ export function ConversationView({ id }: { id: string }): ReactNode {
 
         {showSummary && <SummaryPanel conv={conv} messages={timeline} onClose={() => setShowSummary(false)} />}
 
-        <MessageList messages={timeline} replies={chat && leve ? undefined : replies} threaded={chat ? asked : undefined} older={older} conversationId={id} empty={conv.kind === 'channel' && !conv.pair && members.length === 0} focus={jump ? (jump.rootId ? undefined : jump.id) : focus} focusKey={jump && !jump.rootId ? jump.n : undefined} />
+        <MessageList messages={timeline} replies={replies} threaded={chat ? threaded : undefined} older={older} conversationId={id} empty={conv.kind === 'channel' && !conv.pair && members.length === 0} focus={jump ? (jump.rootId ? undefined : jump.id) : focus} focusKey={jump && !jump.rootId ? jump.n : undefined} />
         {dmAgent?.kind === 'tuca' && <GuestStart conversationId={id} />}
         {gone ? (
           <p className="composer-off muted small">{L('ui.conversation.nameWasDeletedTheConversation', { name: gone.name })}</p>
@@ -985,13 +987,18 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
     me: s.me, team: teamMode(s), leve: isLeve(s),
     agent: message.author.kind === 'agent' ? agentById(s, message.author.id) : undefined,
     approval: message.run?.approvalId ? s.approvals.find((a) => a.id === message.run!.approvalId) : undefined,
-    folded: !plain && isRequestRow(s, message),
+    folded: !plain && !message.voiceRelayBrief?.original && isRequestRow(s, message),
     other: message.author.kind === 'person' && !isMine(s, message.author) ? personName(s, message.author.id) : undefined,
     liveBrowser: message.author.kind === 'agent' && liveBrowserOn(s, message),
     threadOpen: !!replies && s.panel?.kind === 'thread' && s.panel.id === message.id
   }))
   const attached = useStore((s) => (message.author.kind === 'person' ? attachedTo(s, message.id) : NO_ATTACHED))
   const inDm = useStore((s) => s.conversations.find((c) => c.id === message.conversationId)?.kind === 'dm')
+  const voiceTarget = useStore((s) => {
+    const id = message.voiceRelayBrief?.agentId
+    const dm = inDm && s.conversations.find((c) => c.id === message.conversationId)?.name
+    return id && id !== dm ? agentById(s, id)?.handle : undefined
+  })
   const askedHere = useStore((s) =>
     !message.threadId && message.author.kind === 'person'
       ? s.delegations.filter((d) => d.originConversationId === message.conversationId && d.originThreadId === message.id)
@@ -1066,6 +1073,20 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
   if (message.author.kind === 'routine') return <RoutineMessage message={message} replies={replies} />
 
   if (message.author.kind === 'voice') return <VoiceMessageRow message={message} />
+  const voice = !message.voiceSessionId && message.voiceRelayBrief?.original ? message.voiceRelayBrief : undefined
+  const voiceLabel = voice ? (
+    <span className="voice-message-label muted small">
+      <span role="img" aria-label={L('ui.voiceConversation.spokenMessage')}><Icon name="waveform" size={14} /></span>
+      {voice.rewrittenBy && <span>{L(voice.rewrittenBy === 'curio' ? 'ui.voiceConversation.rewrittenByCurio' : 'ui.voiceConversation.rewrittenByTuca')}</span>}
+      {voiceTarget && <span className="mention">@{voiceTarget}</span>}
+    </span>
+  ) : null
+  const originalSpeech = voice?.rewrittenBy && (
+    <details className="voice-message-original muted small">
+      <summary>{L('ui.voiceConversation.originalSpeech')}</summary>
+      <div>{voice.original}</div>
+    </details>
+  )
 
   if (leve) {
     // What came back from handed work: the Tuca brings it in his own words; the card above says who did what.
@@ -1074,16 +1095,18 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
     if (message.author.kind === 'agent' && back && !back.private && back.to === message.author.id && message.conversationId !== back.conversationId) return null
     const words = text ? (
       <div className="md lvm__text">
+        {voiceLabel}
         {agent && message.run?.status !== 'working' ? (
           <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={AGENT_PLUGINS} components={agentMarkdown}>{wikiLinks(readable(text))}</MessageMarkdown>
         ) : (
           <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={PLAIN_PLUGINS} components={plainMarkdown}>{wikiLinks(message.author.kind === 'agent' ? readable(text) : text)}</MessageMarkdown>
         )}
+        {originalSpeech}
       </div>
     ) : null
     if (message.author.kind === 'person' && !other) {
       // "Alguém novo" asks with a lead-in the Tuca reads; the bubble shows only what the person wrote.
-      const own = text.replace(/^(Quero alguém novo no time|I want someone new on the team): /, '')
+      const own = voice ? text : text.replace(/^(Quero alguém novo no time|I want someone new on the team): /, '')
       return (
         <div className="lvm lvm--me" data-id={message.id}>
           {editing && <EditMessage message={message} onDone={() => setEditing(false)} />}
@@ -1091,7 +1114,9 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
             <div className="lvm__bubble">
               <MessageMenu message={message} alone onEdit={() => setEditing(true)} />
               <div className="md lvm__text">
-                <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={PLAIN_PLUGINS} components={plainMarkdown}>{wikiLinks(own.charAt(0).toLocaleUpperCase(locale()) + own.slice(1))}</MessageMarkdown>
+                {voiceLabel}
+                <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={PLAIN_PLUGINS} components={plainMarkdown}>{wikiLinks(voice ? own : own.charAt(0).toLocaleUpperCase(locale()) + own.slice(1))}</MessageMarkdown>
+                {originalSpeech}
               </div>
             </div>
           )}
@@ -1257,11 +1282,13 @@ export const MessageRow = memo(function MessageRow({ message, grouped, replies, 
           <EditMessage message={message} onDone={() => setEditing(false)} />
         ) : text && quiet && !onCard ? null : text ? (
           <ReadingText fold={fold && message.author.kind === 'agent' && message.run?.status !== 'working'}>
+            {voiceLabel}
             {agent && message.run?.status !== 'working' ? (
               <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={AGENT_PLUGINS} components={agentMarkdown}>{wikiLinks(readable(text))}</MessageMarkdown>
             ) : (
               <MessageMarkdown source={message} urlTransform={safeUrl} remarkPlugins={PLAIN_PLUGINS} components={plainMarkdown}>{wikiLinks(message.author.kind === 'agent' ? readable(text) : text)}</MessageMarkdown>
             )}
+            {originalSpeech}
             {ytIds.length > 0 && (
               <div className="yt-cards">
                 {ytIds.map((id) => <YouTubePreviewCard key={id} id={id} />)}
@@ -4911,7 +4938,7 @@ export function Composer({ conversationId, threadId, members, placeholder, tools
               <Icon name="stop" size={12} /> {L('ui.conversation.stop')}
             </button>
           ) : null}
-          <VoiceConversationButton conversationId={conversationId} />
+          <VoiceConversationButton conversationId={conversationId} threadId={threadId} />
           <button className="btn btn--primary btn--sm btn--icon composer__send" disabled={uploading || (!text.trim() && images.length === 0)} onClick={() => submit()} title={L('ui.conversation.sendEnter')}>
             <Icon name={plain ? 'up' : 'send'} size={plain ? 16 : 14} />
           </button>

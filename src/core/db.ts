@@ -2494,13 +2494,14 @@ export class Db {
   // conversations only and since `since`. Only the `scan` newest of them are read: the index on conversation
   // and time picks them without touching the text, and the fold runs on those alone. Who may see each one is
   // checked after (core/message-search.ts).
-  searchMessages(q: string, conversationIds: string[], limit: number, since = 0, scan = SEARCH_SCAN_ROWS): Message[] {
+  searchMessages(q: string, conversationIds: string[], limit: number, since = 0, scan = SEARCH_SCAN_ROWS, excludeCallLines = false): Message[] {
     if (!q || !conversationIds.length) return []
     const like = `%${foldText(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`
     const rows = this.db
       .prepare(
         `SELECT m.* FROM (
-           SELECT rowid AS r, at FROM messages WHERE conversation_id IN (SELECT value FROM json_each(?)) AND at > ? ORDER BY at DESC LIMIT ?
+           SELECT rowid AS r, at FROM messages WHERE conversation_id IN (SELECT value FROM json_each(?)) AND at > ?
+           ${excludeCallLines ? "AND voice_session_id IS NULL AND author_kind <> 'voice'" : ''} ORDER BY at DESC LIMIT ?
          ) AS recent CROSS JOIN messages m ON m.rowid = recent.r
          WHERE tucano_fold(m.text) LIKE ? ESCAPE '\\' ORDER BY recent.at DESC LIMIT ?`
       )

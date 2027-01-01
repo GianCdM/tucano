@@ -16,6 +16,7 @@ export interface BuildRealtimeContextInput {
   activePlace?: string
   // The agents are the members of the channel the call is in: said so, since only a named one answers there.
   inChannel?: boolean
+  requireMention?: boolean
   // The requests sent by voice lately and how each stands now (voiceRequests).
   requests?: readonly VoiceRequest[]
   // What the agents of this place and of the open requests are on as the call starts (agentActivity).
@@ -140,6 +141,7 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       L(input.useTuca ? 'core.realtime.relayPrompt' : 'core.realtime.systemPromptBase'),
       [who, about].filter(Boolean).join(' '),
       where,
+      !input.useTuca && input.requireMention ? L('core.realtime.requireMention') : '',
       input.vocabulary?.length ? L('core.realtime.vocabulary', { terms: input.vocabulary.join(', ') }) : '',
       input.useTuca ? '' : L(input.inChannel ? 'core.realtime.channelAgentsHeader' : 'core.realtime.teamHeader'),
       input.useTuca ? '' : team,

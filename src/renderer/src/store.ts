@@ -1334,9 +1334,9 @@ export const realtimeStatus = (): Promise<RealtimeConfigView> => call('realtimeS
 export const realtimeConfigure = (p: { useTuca?: boolean; enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView> =>
   call('realtimeConfigure', p)
 export const realtimeOptions = (provider: RealtimeProviderId): Promise<RealtimeOptions> => call('realtimeOptions', { provider })
-export const realtimeStart = (conversationId?: string, preview = false): Promise<RealtimeSessionGrant> =>
+export const realtimeStart = (conversationId?: string, preview = false, threadId?: string): Promise<RealtimeSessionGrant> =>
   call('realtimeStart', {
-    ...(preview ? { preview: true } : conversationId ? { conversationId } : {}),
+    ...(preview ? { preview: true } : conversationId ? { conversationId, threadId } : {}),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
   })
 export const realtimeRecordTurn = (

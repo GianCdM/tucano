@@ -23957,6 +23957,15 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   }
 }
 
+.voice-message-label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.voice-message-label > span:first-child { display: inline-flex; }
+.voice-message-original div { white-space: pre-wrap; }
+
 .voice-conv-btn {
   color: var(--text-2);
   transition: color var(--duration-quick) var(--ease-smooth-out), background var(--duration-quick) var(--ease-smooth-out);

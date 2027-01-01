@@ -139,7 +139,7 @@ export interface Api {
   realtimeStatus(): Promise<RealtimeConfigView>
   realtimeConfigure(p: { useTuca?: boolean; enabled?: boolean; provider?: RealtimeProviderId; apiKey?: string; clearKey?: boolean; idleTimeoutSec?: number; providerSettings?: VoiceProviderSettings }): Promise<RealtimeConfigView>
   realtimeOptions(p: { provider: RealtimeProviderId }): Promise<RealtimeOptions>
-  realtimeStart(p: { conversationId?: string; preview?: boolean; timeZone?: string }): Promise<RealtimeSessionGrant>
+  realtimeStart(p: { conversationId?: string; threadId?: string; preview?: boolean; timeZone?: string }): Promise<RealtimeSessionGrant>
   realtimeRecordTurn(p: { conversationId: string; role: 'user' | 'assistant'; text: string; sessionId?: string; at?: number }): { id: string } | null
   realtimeFinish(p: { conversationId: string; sessionId: string }): void
   realtimeCallTool(p: { conversationId: string; name: string; args: Record<string, unknown>; sessionId?: string }): Promise<RealtimeToolResult>

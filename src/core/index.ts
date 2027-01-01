@@ -28,7 +28,9 @@ import { agentOwner, channelEditError, shareComputer as shareComputerFor, cleanN
 import { restricted } from '../shared/access'
 import { mayDeleteMessage, mayEditMessage } from '../shared/message-rights'
 import { answersInThread, editable, onlyMine, tailOf, underWay } from '../shared/message-versions'
-import { assertAgentVisible, assertChannelVisible, assertReplyVisible, grantOwnChannel, membersFor, restrictedIds, agentsFor, seesAgent } from './access-policy'
+import { assertAgentVisible, assertChannelVisible, assertReplyVisible, grantOwnChannel, membersFor, restrictedIds, agentsFor, seesAgent, pairAgents } from './access-policy'
+import { foldText } from '../shared/fold-text'
+import { planVoiceRequest } from './realtime/relay'
 import { adminError, admit, admitComputer, can, isAdmin, must, ownerError } from './policy-people'
 import { cleanRules, freesGuard, isAutonomy } from '../shared/actions'
 import { possibleBosses } from '../shared/org'
@@ -879,9 +881,9 @@ interface VoiceCall {
   personId: string
   conversationId: string
   useTuca: boolean
+  threadId?: string
   touchedAt: number
   turns: string[]
-  requests: Set<string>
 }
 const voiceCalls = new Map<string, VoiceCall>()
 const VOICE_CALL_EXPIRY_MS = 30 * 60_000
@@ -4546,7 +4548,7 @@ const api: Handlers = {
     return impl.listOptions(apiKey, settings().language === 'en' ? 'en-US' : 'pt-BR')
   },
 
-  realtimeStart: async ({ conversationId, preview, timeZone } = {}, ctx) => {
+  realtimeStart: async ({ conversationId, threadId, preview, timeZone } = {}, ctx) => {
     const s = settings()
     const cfg = s.realtime ?? {}
     const useTuca = cfg.useTuca === true
@@ -4647,15 +4649,17 @@ const api: Handlers = {
     const requests: VoiceRequest[] = []
     for (const m of all) {
       if (m.author.kind !== 'person' || m.author.id !== ctx.person.id || m.voiceSessionId || !m.via || !viaVoice.has(m.via)) continue
-      if (m.at < now - VOICE_REQUESTS_MS || (useTuca && m.voiceRelayFrom !== convId)) continue
+      if (m.at < now - VOICE_REQUESTS_MS || (m.voiceRelayFrom ?? m.conversationId) !== convId) continue
       const c = db.conversation(m.conversationId)
       if (!c || c.archived || people.conversationError(ctx.person, c.id)) continue
       const dmAgent = c.kind === 'dm' ? visibleAgents.find((a) => a.id === c.name) : undefined
-      const called = dmAgent ? [dmAgent] : mentioned(m.text, visibleAgents.filter((a) => c.members.includes(a.id)))
+      const fromVoice = m.voiceRelayBrief?.agentId
+      const called = fromVoice ? visibleAgents.filter((a) => a.id === fromVoice) : dmAgent ? [dmAgent] : mentioned(m.text, visibleAgents.filter((a) => c.members.includes(a.id)))
       for (const a of called.length ? called : [undefined]) {
         requests.push({
           messageId: m.id,
           conversationId: c.id,
+          ...(m.voiceRelayBrief?.original ? { threadId: m.threadId ?? m.id } : {}),
           targetName: dmAgent ? dmAgent.name : `#${c.name}`,
           ...(a ? { agentId: a.id, agentName: a.name } : {}),
           at: m.at,
@@ -4695,6 +4699,7 @@ const api: Handlers = {
       personAbout: ctx.person.about,
       activePlace,
       inChannel,
+      requireMention: conv?.kind === 'channel' && db.severalPeople(),
       requests: recentRequests,
       activity,
       describe: (m) => {
@@ -4723,8 +4728,11 @@ const api: Handlers = {
     })
     const sessionId = randomUUID()
     for (const [id, call] of voiceCalls) if (now - call.touchedAt >= VOICE_CALL_EXPIRY_MS) voiceCalls.delete(id)
-    const requestsInCall = openRequests.filter((r) => r.relay && db.message(r.messageId)?.voiceRelayFrom === convId)
-    voiceCalls.set(sessionId, { personId: ctx.person.id, conversationId: convId, useTuca, touchedAt: now, turns: [], requests: new Set(requestsInCall.map((r) => r.messageId)) })
+    const anchor = threadId ? db.message(threadId) : undefined
+    const root = anchor?.threadId ? db.message(anchor.threadId) : anchor
+    const thread = anchor?.conversationId === convId && root?.conversationId === convId && people.visibleAt(ctx.person, root) ? root.id : undefined
+    if (threadId && !thread) throw new Error(L('core.realtime.relayUnavailable'))
+    voiceCalls.set(sessionId, { personId: ctx.person.id, conversationId: convId, useTuca, threadId: thread, touchedAt: now, turns: [] })
     return { ...session, openRequests, sessionId }
   },
 
@@ -4751,7 +4759,7 @@ const api: Handlers = {
     const call = cleanSession ? voiceCalls.get(cleanSession) : undefined
     if (call && call.personId === ctx.person.id && call.conversationId === conversationId) {
       call.touchedAt = Date.now()
-      if (call.useTuca && role === 'user') call.turns.push(id)
+      if (role === 'user') call.turns.push(id)
     }
     emit({ type: 'message', message: msg })
     return { id }
@@ -5810,68 +5818,102 @@ function bg(p: Promise<unknown>, what: string): void {
 // The last line of defense, for one that slipped through: logged, the core goes on.
 process.on('unhandledRejection', (e) => console.error('[core] unhandled rejection', e))
 
-// Use the stored turns of this call for the literal message shown in chat; attach Curió's sanitized
-// fixed form privately on the message so Tuca sees intent, referenced IDs, and call context.
-function relayToTuca(
-  call: VoiceCall,
-  args: Record<string, unknown>,
-  resolveConv: (raw: string) => string | undefined,
-  ctx: Ctx
-): RealtimeToolResult {
+// The voice call stays attached to where it started, even if the person navigates elsewhere.
+async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, ctx: Ctx): Promise<RealtimeToolResult> {
+  const conv = db.conversation(call.conversationId)
+  if (!conv || conv.archived) return { ok: false, error: L('core.realtime.relayUnavailable') }
   if (settings().paused) return { ok: false, error: L('core.runs.agentsArePausedNoOneAnswers') }
-  const answer = args['answer'] === true
-  const transcript = call.turns.flatMap((id) => {
+  const transcript = call.turns.splice(0)
+  const lines = transcript.flatMap((id) => {
     const line = db.message(id)
     return line && people.visibleAt(ctx.person, line) ? [line] : []
   })
-  const text = transcript.map((line) => line.text).join('\n\n')
-  const lastTurn = transcript.at(-1)
-  if (!lastTurn || !text) return { ok: false, error: L('core.realtime.noRelayTranscript') }
+  lines.sort((a, b) => a.at - b.at)
+  const original = lines.map((line) => line.text).join('\n\n')
+  if (!original) return { ok: false, error: L('core.realtime.noRelayTranscript') }
 
-  const questions = answer ? db.openQuestions().filter((q) => {
-    if (q.confirm === 'pending' || !people.canAnswer(ctx.person, q) || people.conversationError(ctx.person, q.conversationId)) return false
-    const reply = db.message(q.id)
-    return reply?.run?.status === 'waiting_input' && reply.run.job && call.requests.has(reply.run.job)
-  }) : []
-  const asked = questions.length === 1 ? questions[0] : undefined
-  if (answer && !asked) return { ok: false, error: L('core.realtime.noRelayQuestion') }
+  // Keep the same transcript available if selection fails before anything was written.
+  let sent = false
+  try {
+    const visible = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived)
+    const dmAgent = conv.kind === 'dm' ? visible.find((a) => a.id === conv.name) : undefined
+    const wholeRoster = conv.name === REALTIME_CONVERSATION_NAME || (call.useTuca && dmAgent?.kind === 'tuca')
+    const allowed = conv.pair ? pairAgents(db, conv).map((a) => a.id) : conv.members
+    const members = visible.filter((a) => a.kind !== 'tuca' && (wholeRoster || allowed.includes(a.id)))
+    const matchAgent = (list: readonly Agent[], raw: string): Agent | undefined => {
+      const key = foldText(raw.trim().replace(/^@/, ''))
+      return list.find((a) => a.id === raw || foldText(a.handle) === key || foldText(a.name) === key)
+    }
+    const explicit = typeof args['agent'] === 'string' ? args['agent'].trim() : ''
+    let agent = explicit ? matchAgent(visible, explicit) : mentioned(original, visible)[0]
+    if (explicit && !agent) return { ok: false, error: L('core.realtime.handoffAgentUnavailable', { agent: explicit }) }
+    const draft = typeof args['text'] === 'string' ? args['text'].trim().slice(0, 20_000) : ''
+    let revision: string | undefined
+    const brief = sanitizeVoiceRelayBrief(args, (raw) =>
+      db.conversations().find((c) => (c.id === raw || '#' + c.name === raw) && !people.conversationError(ctx.person, c.id))?.id
+    )
+    const requiresMention = conv.kind === 'channel' && db.severalPeople()
+    if (!agent && call.useTuca && members.length) {
+      const cfg = settings()
+      const tuca = visible.find((a) => a.kind === 'tuca')
+      const model = modelInfo(readyModel(cfg, tuca?.modelId) ?? 'sonnet')
+      if (!model) return { ok: false, error: L('core.realtime.relayUnavailable') }
+      const cwd = join(dataDir, 'agents', '_voice-router')
+      mkdirSync(cwd, { recursive: true })
+      const plan = await planVoiceRequest(engineImpls[model.engine], model.id, cwd, members, original.slice(-20_000), brief)
+      if (!plan) return { ok: false, error: L('core.realtime.relayUnavailable') }
+      agent = plan.agent
+      revision = plan.text
+    } else if (!agent && requiresMention) {
+      const picked = Array.isArray(args['agents']) ? args['agents'].find((v): v is string => typeof v === 'string') : undefined
+      agent = picked ? matchAgent(members, picked) : members.length === 1 ? members[0] : undefined
+      if (!agent && members.length) {
+        return { ok: false, error: L('core.realtime.handoffPickAgent', { roster: members.map((a) => '@' + a.handle).join(', ') }) }
+      }
+    } else if (!agent && conv.kind === 'dm') {
+      agent = dmAgent
+    }
+    if ((!agent && !members.length) || (agent && conv.pair && !allowed.includes(agent.id))) {
+      return { ok: false, error: L('core.realtime.relayUnavailable') }
+    }
 
-  const existing = asked ? db.agent(asked.agentId) : db.agents().find((a) => a.kind === 'tuca')
-  if (existing && (existing.kind !== 'tuca' || existing.archived || !agentsFor(db, ctx.person, [existing]).length)) {
-    return { ok: false, error: L('core.realtime.relayUnavailable') }
-  }
-  const tuca = asked ? { agentId: asked.agentId, conversationId: asked.conversationId } : ensureTuca(undefined, false, ctx.person.id)
-  reach(ctx, tuca.conversationId)
-  const who = db.agent(tuca.agentId)
-  if (!who) return { ok: false, error: L('core.realtime.relayUnavailable') }
+    reach(ctx, conv.id)
+    const id = randomUUID()
+    const root = call.threadId ? db.message(call.threadId) : undefined
+    if (call.threadId && (!root || root.conversationId !== conv.id || !people.visibleAt(ctx.person, root))) {
+      return { ok: false, error: L('core.realtime.relayUnavailable') }
+    }
+    const text = revision || draft || original
+    const rewrittenBy = revision && revision !== draft ? 'tuca' : 'curio'
+    const posting = runner.send(conv.id, text, [], root?.id, ctx.person.id, {
+      id,
+      via: L('core.realtime.viaVoice'),
+      voiceRelayBrief: {
+        ...brief,
+        original,
+        ...(text !== original ? { rewrittenBy } : {}),
+        ...(agent ? { agentId: agent.id } : {})
+      }
+    })
+    bg(posting, 'realtimePostRequest')
+    if (!db.messageConversation(id)) return { ok: false, error: L('core.realtime.relayUnavailable') }
+    sent = true
+    const last = lines.at(-1)
+    if (last) {
+      const voiceRequest = { conversationId: conv.id, messageId: id }
+      db.setVoiceRequest(last.id, voiceRequest)
+      hub.emit({ type: 'message', message: { ...last, voiceRequest } })
+    }
 
-  const brief = sanitizeVoiceRelayBrief(args, resolveConv)
-  const id = randomUUID()
-  call.turns = []
-  if (!asked) call.requests.add(id)
-  bg(runner.send(tuca.conversationId, text, [], asked?.threadId, ctx.person.id, {
-    id,
-    via: L('core.realtime.viaVoice'),
-    voiceRelayFrom: call.conversationId,
-    ...(brief ? { voiceRelayBrief: brief } : {}),
-    ...(asked ? { answers: asked.id } : {})
-  }), 'realtimeRelayToTuca')
-  // The request is written before the runner starts its turn. Update the transcript without
-  // recording another chat activity, so the same shortcut is available after the call.
-  if (!asked && db.messageConversation(id) === tuca.conversationId) {
-    const voiceRequest = { conversationId: tuca.conversationId, messageId: id }
-    db.setVoiceRequest(lastTurn.id, voiceRequest)
-    hub.emit({ type: 'message', message: { ...lastTurn, voiceRequest } })
-  }
-  return {
-    ok: true,
-    output: {
-      status: 'dispatched',
-      target: who.name,
-      spoken: L(asked ? 'core.realtime.relayAnswerSent' : 'core.realtime.relayRequestSent')
-    },
-    // This call already waits for that job while Tuca is asking a follow-up.
-    ...(asked ? {} : { dispatched: [{ messageId: id, conversationId: tuca.conversationId, targetName: who.name, agentId: who.id, agentName: who.name, relay: true }] })
+    const threadId = root?.id ?? id
+    const targetName = dmAgent?.name ?? (conv.label || '#' + conv.name)
+    return {
+      ok: true,
+      output: { status: 'dispatched', message_id: id, conversation_id: conv.id, thread_id: threadId, target: agent?.name ?? targetName },
+      dispatched: [{ messageId: id, conversationId: conv.id, threadId, targetName, ...(agent ? { agentId: agent.id, agentName: agent.name } : {}) }]
+    }
+  } finally {
+    if (!sent) call.turns.unshift(...transcript)
   }
 }
 
@@ -5887,8 +5929,12 @@ async function voiceTool({ conversationId, name, args, sessionId }: Params<'real
   const visibleAgents = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived && a.kind !== 'tuca')
 
   try {
+    if (name === 'relay_to_tuca' || name === 'send_message') {
+      if ((name === 'relay_to_tuca') !== useTuca) return { ok: false, error: L('core.realtime.toolUnavailable') }
+      return call ? await postVoiceRequest(call, args, ctx) : { ok: false, error: L('core.realtime.callExpired') }
+    }
     return await runVoiceTool(
-      { conversationId, name, args, useTuca },
+      { conversationId, name, args },
       {
         db,
         people,
@@ -5902,20 +5948,7 @@ async function voiceTool({ conversationId, name, args, sessionId }: Params<'real
           usageAction(ctx.person.id, 'answer', usagePlaceOfMessage(messageId))
           return r
         },
-        cancelQuestion: (messageId) => runner.cancelQuestion(messageId, ctx.person),
-        sendMessage: (targetConvId, text, messageId) => {
-          bg(
-            runner.send(targetConvId, text, [], undefined, ctx.person.id, {
-              id: messageId,
-              via: L('core.realtime.viaVoice')
-            }),
-            'realtimeSendMessage'
-          )
-        },
-        relayToTuca: (toolArgs, resolveConv) => {
-          if (!call) return { ok: false, error: L('core.realtime.callExpired') }
-          return relayToTuca(call, toolArgs, resolveConv, ctx)
-        }
+        cancelQuestion: (messageId) => runner.cancelQuestion(messageId, ctx.person)
       }
     )
   } catch (err) {

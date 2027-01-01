@@ -1,6 +1,34 @@
 import { L } from '../../shared/lang'
-import type { VoiceRelayBrief } from '../../shared/types'
+import type { Agent, VoiceRelayBrief } from '../../shared/types'
+import type { Engine } from '../engines/types'
 import type { ToolDef } from '../gateway'
+
+export async function planVoiceRequest(
+  engine: Engine, model: string, cwd: string, agents: readonly Agent[], original: string, brief?: VoiceRelayBrief
+): Promise<{ agent: Agent; text?: string } | undefined> {
+  const roster = agents.map(({ handle, name, role }) => ({ handle, name, role }))
+  const prompt = JSON.stringify({ roster, transcript: original, brief })
+  let text = ''
+  for await (const event of engine.run({
+    model, cwd, effort: 'low', signal: AbortSignal.timeout(15_000),
+    system: L('core.realtime.internalTuca'), prompt
+  })) {
+    if (event.type === 'text') text += event.delta
+    if (event.type === 'error' || event.type === 'stopped') return
+    if (event.type !== 'done') continue
+    text = event.text || text
+    const start = text.indexOf('{')
+    const end = text.lastIndexOf('}')
+    try {
+      const data = JSON.parse(text.slice(start, end + 1)) as { handle?: unknown; text?: unknown } | null
+      const handle = typeof data?.handle === 'string' ? data.handle.replace(/^@/, '').toLowerCase() : ''
+      const agent = agents.find((a) => a.handle.toLowerCase() === handle)
+      if (agent) return { agent, ...(typeof data?.text === 'string' ? { text: data.text.trim().slice(0, 20_000) } : {}) }
+    } catch {
+      return
+    }
+  }
+}
 
 export const VOICE_REPLY = 'voice_reply'
 export const MAX_SPOKEN_LENGTH = 1200

@@ -737,6 +737,9 @@ export const personScope = (personId: string): string => `person:${personId}`
 export const scopePerson = (scope: string): string | undefined => (scope.startsWith('person:') ? scope.slice('person:'.length) : undefined)
 
 export interface VoiceRelayBrief {
+  original?: string
+  rewrittenBy?: 'curio' | 'tuca'
+  agentId?: string
   intent?: string
   conversationId?: string
   threadId?: string
@@ -766,7 +769,7 @@ export interface Message {
   voiceSessionId?: string // messages spoken during a live voice call (grouped in a collapsible block in the UI)
   voiceSessionEndedAt?: number // kept on the last recorded turn when the core hears the call end
   voiceRelayFrom?: string // source conversation of a request forwarded by Eco to Tuca
-  voiceRelayBrief?: VoiceRelayBrief // hidden structured form from Curió accompanying a voice relay (never shown in chat)
+  voiceRelayBrief?: VoiceRelayBrief // structured relay context and provenance of the spoken request
   voiceRequest?: { conversationId: string; messageId: string } // Tuca request sent from this transcript turn
 }
 

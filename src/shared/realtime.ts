@@ -174,6 +174,7 @@ export interface RealtimeToolDecl {
 }
 
 export interface RealtimeDispatchedRun {
+  threadId?: string
   relay?: true
   messageId: string
   conversationId: string

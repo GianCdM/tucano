@@ -76,7 +76,7 @@ export const SHAPES: Record<Method, Record<string, string>> = {
   realtimeStatus: {},
   realtimeConfigure: { useTuca: 'b?', enabled: 'b?', provider: '[gemini,openai]?', apiKey: 's?', clearKey: 'b?', idleTimeoutSec: 'n?', providerSettings: 'o?' },
   realtimeOptions: { provider: '[gemini,openai]' },
-  realtimeStart: { conversationId: 's?', preview: 'b?', timeZone: 's?' },
+  realtimeStart: { conversationId: 's?', threadId: 's?', preview: 'b?', timeZone: 's?' },
   realtimeRecordTurn: { conversationId: 's', role: '[user,assistant]', text: 's', sessionId: 's?', at: 'n?' },
   realtimeFinish: { conversationId: 's', sessionId: 's' },
   realtimeCallTool: { conversationId: 's', name: 's', args: 'o', sessionId: 's?' },

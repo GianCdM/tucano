@@ -1,7 +1,6 @@
 // Independent voice tool execution for Curió, decoupled from src/core/mcp.ts.
 // Calls core primitives directly (db, people, SearchGate, agentActivity, question/result helpers)
 // and shapes compact, voice-ready JSON responses bounded for Live API sliding windows.
-import { randomUUID } from 'node:crypto'
 import { foldText } from '../../shared/fold-text'
 import { L } from '../../shared/lang'
 import { questionsOf, type Answer, type Decision } from '../../shared/questions'
@@ -9,10 +8,9 @@ import { REALTIME_CONVERSATION_NAME, type RealtimeToolResult } from '../../share
 import { cardText } from '../../shared/result'
 import type { Agent, Approval, Conversation, Inbox, Message, Person } from '../../shared/types'
 import { agentActivity } from '../agent-activity'
-import type { Db } from '../db'
+import { SEARCH_SCAN_ROWS, type Db } from '../db'
 import { snippetOf, type SearchGate } from '../message-search'
 import type { People } from '../people'
-import { mentioned } from '../context'
 
 export const VOICE_TOOL_MAX_CHARS = 4_000
 export const VOICE_LIST_LIMIT = 30
@@ -48,8 +46,6 @@ export interface VoiceToolsDeps {
   answerDecision: (messageId: string, index: number, answer: Answer) => unknown
   submitDecisions: (messageId: string) => Promise<unknown>
   cancelQuestion: (messageId: string) => unknown
-  sendMessage: (conversationId: string, text: string, messageId: string) => void
-  relayToTuca: (args: Record<string, unknown>, resolveConv: (raw: string) => string | undefined) => RealtimeToolResult
   now?: () => number
 }
 
@@ -110,11 +106,11 @@ const compactApprovalArgs = (args: Record<string, unknown>): string => {
 }
 
 export async function runVoiceTool(
-  input: { conversationId: string; name: string; args: Record<string, unknown>; useTuca: boolean },
+  input: { conversationId: string; name: string; args: Record<string, unknown> },
   deps: VoiceToolsDeps
 ): Promise<RealtimeToolResult> {
   const { db, people, person, visibleAgents } = deps
-  const { conversationId, name, args, useTuca } = input
+  const { conversationId, name, args } = input
   const now = deps.now?.() ?? Date.now()
   const visibleConvs = db
     .conversations(person.id)
@@ -221,62 +217,6 @@ export async function runVoiceTool(
       ...(ap ? { approval: formatApproval(ap) } : {}),
       ...(m.run?.error ? { error: clip(cleanTextForVoice(m.run.error), 200) } : {}),
       ...extra
-    }
-  }
-
-  // ---------- handoff tools (mode-specific) ----------
-  if (name === 'relay_to_tuca') {
-    if (!useTuca) return { ok: false, error: L('core.realtime.toolUnavailable') }
-    return deps.relayToTuca(args, (raw) => resolveTarget(raw, false)?.conversationId)
-  }
-
-  if (name === 'send_message') {
-    if (useTuca) return { ok: false, error: L('core.realtime.toolUnavailable') }
-    const to = typeof args['to'] === 'string' ? args['to'] : ''
-    let text = typeof args['text'] === 'string' ? args['text'].trim() : ''
-    if (!text) return { ok: false, error: 'Message text is required.' }
-    const target = resolveTarget(to, true)
-    if (!target) return { ok: false, error: `Agent or channel not found: ${to}` }
-    const targetConv = db.conversation(target.conversationId, person.id)
-    if (db.conversationOwner(target.conversationId)?.archived) {
-      return { ok: false, error: 'Target conversation is archived.' }
-    }
-    let called: Agent[] = target.agentId ? visibleAgents.filter((a) => a.id === target.agentId) : []
-    if (!target.agentId && targetConv?.kind === 'channel') {
-      const members = visibleAgents.filter((a) => targetConv.members.includes(a.id))
-      const roster = members.map((a) => `${a.name} (@${a.handle})`).join(', ')
-      if (!members.length) return { ok: false, error: `No message sent: ${target.targetName} has no agents to answer it.` }
-      const asked = Array.isArray(args['agents']) ? args['agents'].filter((v): v is string => typeof v === 'string' && !!v.trim()) : []
-      const unknown = asked.filter((raw) => !members.some((a) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
-      if (unknown.length) {
-        return { ok: false, error: `No message sent: ${unknown.join(', ')} is not in ${target.targetName}. Its agents: ${roster}.` }
-      }
-      called = members.filter((a) => asked.some((raw) => a.id === raw.trim() || norm(a.handle) === norm(raw) || norm(a.name) === norm(raw)))
-      for (const a of mentioned(text, members)) if (!called.includes(a)) called.push(a)
-      if (!called.length) {
-        return {
-          ok: false,
-          error: `No message sent: in ${target.targetName} an agent answers only when named, and none was. Its agents: ${roster}. Use the one the person named; otherwise pick by subject or ask the person, then call send_message again with agents.`
-        }
-      }
-      const missing = called.filter((a) => !mentioned(text, [a]).length)
-      if (missing.length) text = `${missing.map((a) => `@${a.handle}`).join(' ')} ${text}`
-    }
-    const messageId = randomUUID()
-    deps.sendMessage(target.conversationId, text, messageId)
-    const dispatched = called.length
-      ? called.map((a) => ({ messageId, conversationId: target.conversationId, targetName: target.targetName, agentId: a.id, agentName: a.name }))
-      : [{ messageId, conversationId: target.conversationId, targetName: target.targetName }]
-    return {
-      ok: true,
-      output: {
-        status: 'dispatched',
-        message_id: messageId,
-        conversation_id: target.conversationId,
-        target: target.targetName,
-        ...(called.length ? { called: called.map((a) => a.name) } : {})
-      },
-      dispatched
     }
   }
 
@@ -560,7 +500,7 @@ export async function runVoiceTool(
     let found: Message[]
     try {
       found = deps.searchGate.run(person.id, () =>
-        db.searchMessages(query, convIds, SEARCH_SCAN, now - VOICE_SEARCH_WINDOW_DAYS * 86_400_000)
+        db.searchMessages(query, convIds, SEARCH_SCAN, now - VOICE_SEARCH_WINDOW_DAYS * 86_400_000, SEARCH_SCAN_ROWS, true)
       )
     } catch (err) {
       if (err instanceof Error && err.message === 'busy') {

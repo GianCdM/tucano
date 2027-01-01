@@ -122,6 +122,14 @@ const OVER: readonly (WorkState | undefined)[] = ['done', 'stopped', 'failed']
 // reply that ended while a colleague's part or a command it left running goes on is said as progress, and
 // the request is still waited on. `work` says where a job stands; a reply that names no job is the
 // request's answer when it ends (as before jobs).
+const matchesVoiceRequest = (request: PendingAgentRun, message: Message): boolean => {
+  if (request.threadId) {
+    return message.threadId === request.threadId &&
+      (message.run?.job === request.messageId || message.run?.replyTo === request.messageId)
+  }
+  return request.relay ? message.run?.job === request.messageId : message.at >= request.dispatchedAt - 2000
+}
+
 export function checkPending(
   pending: readonly PendingAgentRun[],
   messages: Readonly<Record<string, readonly Message[] | undefined>>,
@@ -137,7 +145,7 @@ export function checkPending(
   for (const p of pending) {
     const theirs = (messages[p.conversationId] ?? []).filter(
       (m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) &&
-        (p.relay ? m.run?.job === p.messageId : m.at >= p.dispatchedAt - 2000)
+        matchesVoiceRequest(p, m)
     )
     const ended = theirs.filter((m) => (m.run ? m.run.status !== 'working' : m.text.trim().length > 0))
     const job = theirs.find((m) => m.run?.job)?.run?.job
@@ -268,7 +276,7 @@ export interface RealtimeSession {
 
 // One live session with Eco: the transport, its transcript, the requests it waits on and the call's
 // clock. The settings test (a window) and the call bar (VoiceCallHost) both run on it.
-export function useRealtimeSession(conversationId: string | undefined): RealtimeSession {
+export function useRealtimeSession(conversationId: string | undefined, threadId?: string): RealtimeSession {
   const agents = useStore((s) => s.agents)
   const messages = useStore((s) => s.messages)
   const delegations = useStore((s) => s.delegations)
@@ -472,7 +480,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         const sessionId = grantSessionRef.current
         setInFlightTools((n) => n + 1)
         const dispatch = async () => {
-          if (ev.name === 'relay_to_tuca' && !await savedUserTurnRef.current) {
+          if ((ev.name === 'relay_to_tuca' || ev.name === 'send_message') && !await savedUserTurnRef.current) {
             throw new Error(L('ui.voiceConversation.noRelayTranscript'))
           }
           if (transport !== transportRef.current || activeConvIdRef.current !== convId) return undefined
@@ -537,7 +545,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     setOutputCaption(undefined)
     setState('connecting')
     try {
-      const grant = await realtimeStart(conversationId, conversationId === undefined)
+      const grant = await realtimeStart(conversationId, conversationId === undefined, threadId)
       if (requested !== sessionIdRef.current) return
       grantSessionRef.current = grant.sessionId
       if (grant.sessionId) {
@@ -561,7 +569,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       setState('closed')
       setError(err instanceof Error ? err.message : String(err))
     }
-  }, [clearEndTimer, conversationId, handleEvent, recordEnd, stopSpeech])
+  }, [clearEndTimer, conversationId, handleEvent, recordEnd, stopSpeech, threadId])
 
   useEffect(() => {
     void startSession()
@@ -620,7 +628,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       }, pause.waitMs)
     }
     const lineOf = (p: PendingAgentRun): string | undefined => {
-      const job = (messages[p.conversationId] ?? []).find((m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && (p.relay ? m.run?.job === p.messageId : m.at >= p.dispatchedAt - 2000) && m.run?.job)?.run?.job
+      const job = (messages[p.conversationId] ?? []).find((m) => m.author.kind === 'agent' && (!p.agentId || m.author.id === p.agentId) && matchesVoiceRequest(p, m) && m.run?.job)?.run?.job
       const w = job ? workOf(s, job) : undefined
       if (w?.state !== 'working') return undefined
       const who = (p.agentId && nameOf(p.agentId)) || p.agentName || p.targetName
@@ -705,7 +713,7 @@ function useContextLabel(conversationId: string | undefined): string {
 
 // The composer's button that starts a call in this conversation. Hidden while a call is on anywhere:
 // its own composer is the call's bar then, the others show the strip back to it.
-export function VoiceConversationButton({ conversationId }: { conversationId?: string }): ReactNode {
+export function VoiceConversationButton({ conversationId, threadId }: { conversationId?: string; threadId?: string }): ReactNode {
   const enabled = useStore((s) => !!s.settings.realtime?.enabled)
   const provider = useStore((s) => s.settings.realtime?.provider ?? DEFAULT_REALTIME_PROVIDER)
   const hasKey = useStore((s) => !!s.settings.realtimeKeys?.[provider])
@@ -725,7 +733,7 @@ export function VoiceConversationButton({ conversationId }: { conversationId?: s
           navigate({ kind: 'settings' })
           return
         }
-        startCall(conversationId)
+        startCall(conversationId, threadId)
       }}
     >
       <Icon name="waveform" size={16} />
@@ -737,12 +745,13 @@ export function VoiceConversationButton({ conversationId }: { conversationId?: s
 export function VoiceCallHost(): ReactNode {
   const key = useCall((c) => c?.key)
   const conversationId = useCall((c) => c?.conversationId)
+  const threadId = useCall((c) => c?.threadId)
   if (key === undefined) return null
-  return <VoiceCallSession key={key} callKey={key} conversationId={conversationId} />
+  return <VoiceCallSession key={key} callKey={key} conversationId={conversationId} threadId={threadId} />
 }
 
-function VoiceCallSession({ callKey, conversationId }: { callKey: number; conversationId?: string }): ReactNode {
-  const s = useRealtimeSession(conversationId)
+function VoiceCallSession({ callKey, conversationId, threadId }: { callKey: number; conversationId?: string; threadId?: string }): ReactNode {
+  const s = useRealtimeSession(conversationId, threadId)
   const agents = useStore((st) => st.agents)
   const { state, reason, error, muted, typing, userSpeaking, levels, inputCaption, outputCaption, items, pendingRuns, elapsedSec, sessionId, hangUp, toggleMute, setTyping, sendText } = s
 

@@ -220,7 +220,10 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   private emitLevels(): void {
     if (this.closed) return
     const input = this.muted ? 0 : rmsOf(this.inMeter)
-    if (input >= SPEECH_RMS_THRESHOLD) this.resetIdleTimer()
+    if (input >= SPEECH_RMS_THRESHOLD) {
+      this.resetIdleTimer()
+      if (this.speaking && this.audioEl) this.audioEl.muted = true
+    }
     const output = this.speaking ? Math.min(1, rmsOf(this.outMeter) * 5) : 0
     this.onEvent?.({ type: 'level', input: Math.min(1, input * 6), output })
   }
@@ -241,6 +244,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     switch (ev.type) {
       case 'input_audio_buffer.speech_started':
         this.userSpeaking = true
+        if (this.audioEl) this.audioEl.muted = true
         this.callGen++
         this.resetIdleTimer()
         this.onEvent?.({ type: 'speech-start', role: 'user', at: Date.now(), turnId: ev.item_id })
@@ -261,6 +265,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
         this.resetIdleTimer()
         this.speaking = true
         this.playbackResponseId = ev.response_id
+        if (this.audioEl) this.audioEl.muted = this.userSpeaking
         this.onEvent?.({ type: 'speech-start', role: 'assistant', at: Date.now(), turnId: ev.response_id })
         this.onEvent?.({ type: 'state', state: 'speaking' })
         return
@@ -320,7 +325,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
         this.openCalls.add(ev.call_id)
         this.callGens.set(ev.call_id, this.callGen)
         const call: RealtimeEvent = { type: 'tool_call', callId: ev.call_id, name: ev.name, args }
-        if (ev.name === 'relay_to_tuca' && this.unheard.size > 0) this.hold(call, HOLD_RELAY_MS)
+        if ((ev.name === 'relay_to_tuca' || ev.name === 'send_message') && this.unheard.size > 0) this.hold(call, HOLD_RELAY_MS)
         else this.deliver(call)
         return
       }
@@ -386,7 +391,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   }
 
   private deliver(event: RealtimeEvent): void {
-    if (event.type === 'tool_call' && event.name === 'relay_to_tuca') {
+    if (event.type === 'tool_call' && (event.name === 'relay_to_tuca' || event.name === 'send_message')) {
       if (this.closed) return
       if (this.transcriptFailed) {
         this.sendToolResult(event.callId, { error: L('ui.voiceConversation.noRelayTranscript') })
@@ -413,7 +418,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
   // A reply after a tool result or a note: once every call of the turn has its result, and never on top of
   // one still going (it would be refused).
   private requestResponse(): void {
-    if (this.openCalls.size > 0) return
+    if (this.userSpeaking || this.openCalls.size > 0) return
     if (this.responding) {
       this.responseWanted = true
       return

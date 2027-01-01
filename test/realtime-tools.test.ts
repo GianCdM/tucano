@@ -14,7 +14,6 @@ import { bootCore } from './helpers/core'
 const usage = { inputTokens: 40, cacheReadTokens: 0, outputTokens: 20 }
 const fixture = vi.hoisted(() => ({
   tucaPrompts: [] as string[],
-  tucaSystems: [] as string[],
   askCard: false
 }))
 
@@ -27,12 +26,10 @@ vi.mock('../src/core/engines/fake', async (original) => {
       return {
         ...engine,
         async *run(turn: Parameters<typeof engine.run>[0]) {
-          if (turn.mcpUrl && turn.system.includes('voice_reply')) {
+          if (!turn.mcpUrl && turn.system.startsWith('Você é a Tuca e vai escolher')) {
             fixture.tucaPrompts.push(turn.prompt)
-            fixture.tucaSystems.push(turn.system)
-            const r = (await actual.callTool(turn.mcpUrl, 'voice_reply', { text: 'Feito pela Tuca.' })) as CallToolResult
-            if (r.isError) throw new Error(JSON.stringify(r))
-            yield { type: 'done' as const, text: 'Resposta escrita da Tuca.', usage }
+            const { roster } = JSON.parse(turn.prompt) as { roster: Array<{ handle: string }> }
+            yield { type: 'done' as const, text: JSON.stringify({ handle: roster[0]?.handle }), usage }
             return
           }
           if (turn.mcpUrl && fixture.askCard && turn.prompt.includes('TRIGGER_QUESTION_CARD')) {
@@ -65,7 +62,6 @@ afterEach(() => {
   setLang('pt')
   vi.unstubAllGlobals()
   fixture.tucaPrompts = []
-  fixture.tucaSystems = []
   fixture.askCard = false
 })
 
@@ -223,7 +219,7 @@ describe('Curió independent tools integration in core', () => {
     // Add thread replies under longMsgId.
     const threadLongReply = `Detalhe da thread: ${'beta '.repeat(220)}FIM_THREAD`
     await client.call('sendMessage', { conversationId: chId, text: threadLongReply, threadId: longMsgId })
-    await client.call('sendMessage', { conversationId: chId, text: 'Segunda resposta curta na thread.', threadId: longMsgId })
+    await client.call('sendMessage', { conversationId: chId, text: 'Segunda resposta da thread sobre OrionDelta99.', threadId: longMsgId })
 
     // Trigger a pending question card in agent DM.
     const dmId = await client.call<string>('openDm', { agentId: agent.id })
@@ -246,7 +242,7 @@ describe('Curió independent tools integration in core', () => {
     })
     expect(cfg.useTuca).toBe(true)
 
-    const grant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: chId })
+    const grant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: chId, threadId: longMsgId })
     expect(grant.tools.map((t) => t.name)).toEqual([
       'relay_to_tuca',
       'list_conversations',
@@ -343,7 +339,11 @@ describe('Curió independent tools integration in core', () => {
     expect(p2.text).toContain('FIM_DO_RELATORIO')
     expect(p2.has_more).toBe(false)
 
-    // 5. search_messages finds recent message by keyword with short snippet and excludes voice call lines.
+    // Recent call captions must not hide a matching thread reply behind the voice search budget.
+    const voiceNoise = await client.call<string>('createChannel', { name: 'calls', agentIds: [] })
+    for (let i = 0; i < 205; i++) {
+      await client.call('realtimeRecordTurn', { conversationId: voiceNoise, role: 'user', text: 'OrionDelta99', sessionId: 'older-call' })
+    }
     await client.call('realtimeRecordTurn', {
       conversationId: chId,
       role: 'user',
@@ -352,9 +352,10 @@ describe('Curió independent tools integration in core', () => {
     })
     const searched = await call('search_messages', { query: 'OrionDelta99' })
     expect(searched.ok).toBe(true)
-    const searchOut = searched.output as { hits: Array<{ message_id: string; snippet: string; conversation: string }> }
-    expect(searchOut.hits).toHaveLength(1)
-    expect(searchOut.hits[0]).toMatchObject({ message_id: searchMsgId, conversation: '#ops' })
+    const searchOut = searched.output as { hits: Array<{ message_id: string; thread_id?: string; snippet: string; conversation: string }> }
+    expect(searchOut.hits).toHaveLength(2)
+    expect(searchOut.hits).toContainEqual(expect.objectContaining({ message_id: searchMsgId, conversation: '#ops' }))
+    expect(searchOut.hits).toContainEqual(expect.objectContaining({ thread_id: longMsgId, conversation: '#ops' }))
     expect(searchOut.hits[0]!.snippet.length).toBeLessThanOrEqual(160)
 
     // 6. answer_question accepts flat parameters (omitted message_id when only 1 pending, spoken option label).
@@ -367,7 +368,7 @@ describe('Curió independent tools integration in core', () => {
       expect(q?.run?.answers).toEqual([{ chosen: [1] }])
     }, { timeout: 15_000 })
 
-    // 7. relay_to_tuca hybrid form: channel shows ONLY Gian's literal speech, Tuca prompt receives hidden brief!
+    // 7. The Tuca call receives private context, and the visible request stays in the channel thread.
     const relayed = await call('relay_to_tuca', {
       intent: 'Investigar o alerta OrionDelta99',
       conversation_id: '#ops',
@@ -378,12 +379,10 @@ describe('Curió independent tools integration in core', () => {
     const relayMsgId = relayed.dispatched![0]!.messageId
     await vi.waitFor(() => expect(fixture.tucaPrompts.length).toBeGreaterThanOrEqual(1), { timeout: 15_000 })
 
-    // Tuca DM message text shows ONLY the literal user transcript, never the structured form!
     const afterRelay = await client.call<Snapshot>('snapshot')
-    const tucaMsg = afterRelay.messages.find((m) => m.id === relayMsgId)
-    expect(tucaMsg?.conversationId).toBe(tuca.conversationId)
-    expect(tucaMsg?.text).toBe('Fala sobre OrionDelta99 na chamada.')
-    expect(tucaMsg?.text).not.toContain('Investigar o alerta')
+    const posted = afterRelay.messages.find((m) => m.id === relayMsgId)
+    expect(posted).toMatchObject({ conversationId: chId, threadId: longMsgId, text: 'Fala sobre OrionDelta99 na chamada.' })
+    expect(afterRelay.messages.some((m) => m.conversationId === tuca.conversationId && m.author.kind === 'person')).toBe(false)
 
     // Tuca's prompt receives the hidden fixed form (intent, conversation ID, thread ID, call context).
     expect(fixture.tucaPrompts[0]).toContain('Investigar o alerta OrionDelta99')
@@ -431,12 +430,10 @@ describe('voice tool edge cases (SearchGate, skip, multi-question, approvals sta
       answerDecision: vi.fn(),
       submitDecisions: vi.fn(async () => {}),
       cancelQuestion: vi.fn(),
-      sendMessage: vi.fn(),
-      relayToTuca: vi.fn(),
       now: () => now
     } as unknown as VoiceToolsDeps
 
-    const res = await runVoiceTool({ conversationId: 'c1', name: 'search_messages', args: { query: 'deploy' }, useTuca: true }, deps)
+    const res = await runVoiceTool({ conversationId: 'c1', name: 'search_messages', args: { query: 'deploy' } }, deps)
     expect(res.ok).toBe(false)
     expect(res.error).toMatch(/ocupada|busy/i)
   })
@@ -484,13 +481,11 @@ describe('voice tool edge cases (SearchGate, skip, multi-question, approvals sta
       answerDecision,
       submitDecisions,
       cancelQuestion,
-      sendMessage: vi.fn(),
-      relayToTuca: vi.fn(),
       now: () => 5000
     } as unknown as VoiceToolsDeps
 
     // Approval args are capped to 250 chars and marked approve_in_app.
-    const st = await runVoiceTool({ conversationId: 'c1', name: 'get_state', args: { scope: 'pending' }, useTuca: true }, deps)
+    const st = await runVoiceTool({ conversationId: 'c1', name: 'get_state', args: { scope: 'pending' } }, deps)
     expect(st.ok).toBe(true)
     const ap = (st.output as { pending_approvals: Array<{ args: string; approve_in_app: boolean }> }).pending_approvals[0]!
     expect(ap.args.length).toBeLessThanOrEqual(250)
@@ -498,7 +493,7 @@ describe('voice tool edge cases (SearchGate, skip, multi-question, approvals sta
 
     // Multi-question card answered via flat choices array.
     const ans = await runVoiceTool(
-      { conversationId: 'c1', name: 'answer_question', args: { message_id: 'q-multi', choices: ['Beta', 'Sem pressa'] }, useTuca: true },
+      { conversationId: 'c1', name: 'answer_question', args: { message_id: 'q-multi', choices: ['Beta', 'Sem pressa'] } },
       deps
     )
     expect(ans).toEqual({ ok: true, output: { message_id: 'q-multi', answered: true } })
@@ -507,7 +502,7 @@ describe('voice tool edge cases (SearchGate, skip, multi-question, approvals sta
     expect(submitDecisions).toHaveBeenCalledWith('q-multi')
 
     // Skipping dismisses the card without submitting.
-    const skipped = await runVoiceTool({ conversationId: 'c1', name: 'answer_question', args: { message_id: 'q-multi', skip: true }, useTuca: true }, deps)
+    const skipped = await runVoiceTool({ conversationId: 'c1', name: 'answer_question', args: { message_id: 'q-multi', skip: true } }, deps)
     expect(skipped).toEqual({ ok: true, output: { message_id: 'q-multi', skipped: true } })
     expect(cancelQuestion).toHaveBeenCalledWith('q-multi')
   })
