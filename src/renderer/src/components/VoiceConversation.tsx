@@ -735,7 +735,9 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
   // Only a preview keeps a final user caption because it has no chat history.
   const hearing = phase === 'speak'
     ? view?.outputCaption && { text: view.outputCaption, final: true }
-    : view?.inputCaption ?? (latestInput?.final === false ? latestInput : undefined)
+    : view?.inputCaption ?? (latestInput?.final === false ? latestInput
+      // Some models only transcribe after the turn ends: show that the voice is being heard meanwhile.
+      : phase === 'talk' ? { text: '', final: false } : undefined)
   const wait = view?.waits.find((p) => !p.background)
   const background = [...new Set(view?.waits.filter((p) => p.background).map((p) => p.name))]
 
@@ -813,9 +815,11 @@ export function VoiceCallBar({ conversationId }: { conversationId?: string }): R
         ) : (
           <div className={hearing ? 'voice-callbar__live' : 'voice-callbar__live is-muted'} aria-live="polite">
             {hearing ? (
-              <div className={!hearing.final ? 'voice-callbar__partial' : undefined}>
-                {hearing.text}
-                {!hearing.final && <span className="voice-transcript__cursor" aria-hidden />}
+              <div className={hearing.text.length > 110 ? 'voice-callbar__lines is-long' : 'voice-callbar__lines'}>
+                <div className={!hearing.final ? 'voice-callbar__partial' : undefined}>
+                  {hearing.text}
+                  {!hearing.final && <span className="voice-transcript__cursor" aria-hidden />}
+                </div>
               </div>
             ) : !(phase === 'wait' && wait) && <div>{text.live}</div>}
             {phase === 'wait' && wait && (

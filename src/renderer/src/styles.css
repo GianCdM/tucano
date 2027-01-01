@@ -24326,9 +24326,10 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 8px 6px 12px;
-  font-size: 18px;
-  line-height: 1.35;
+  padding: 8px 6px 14px;
+  font-size: 15px;
+  font-style: italic;
+  line-height: 1.4;
   color: var(--text);
   text-wrap: balance;
   overflow-wrap: anywhere;
@@ -24337,12 +24338,27 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
   min-width: 0;
   max-width: 100%;
 }
+/* Three lines at most. A long sentence keeps its newest words in view: the
+   column is bottom-aligned, so the overflow is clipped from the top. */
+.voice-callbar__lines {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 4.2em;
+  overflow: hidden;
+}
+.voice-callbar__lines > div {
+  flex: none;
+}
+.voice-callbar__lines.is-long {
+  mask-image: linear-gradient(to bottom, transparent, #000 1.1em);
+}
 .voice-callbar__partial {
-  font-style: italic;
+  color: var(--text-2);
 }
 .voice-callbar__live.is-muted {
   color: var(--text-3);
-  font-size: 15px;
+  font-style: normal;
 }
 .voice-callbar__chip {
   display: inline-flex;
@@ -24528,8 +24544,8 @@ input.onb-card__name:focus, input.onb-card__role:focus { border-color: var(--acc
 }
 @media (max-width: 900px) {
   .voice-callbar__live {
-    font-size: 19px;
-    min-height: 60px;
+    font-size: 16px;
+    min-height: 56px;
   }
   .voice-callbar__mic {
     width: 72px;

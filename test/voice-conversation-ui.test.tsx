@@ -275,6 +275,20 @@ describe('VoiceConversation UI', () => {
       expect(reply).not.toContain(line.text)
     })
 
+    it('marks the voice as heard before a late transcript and fades long captions from the top', () => {
+      setLang('pt')
+      call({ userSpeaking: true })
+      const heard = renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)
+      expect(heard).toContain('voice-callbar__partial')
+      expect(heard).toContain('voice-transcript__cursor')
+
+      call({ userSpeaking: true, inputCaption: { text: 'Curió, me ouve?', final: false } })
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('class="voice-callbar__lines"')
+
+      call({ state: 'speaking', outputCaption: 'um, dois, três, '.repeat(10) })
+      expect(renderToStaticMarkup(<VoiceCallBar conversationId="c-geral" />)).toContain('voice-callbar__lines is-long')
+    })
+
     it('shows who it waits on, Curió speaking, and the field with the mic paused while typing', () => {
       setLang('pt')
       call({ waits: [{ name: 'Nina', since: Date.now() - 24_000 }] })
