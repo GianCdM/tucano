@@ -160,6 +160,10 @@ const portuguese = (s: string): string | undefined => {
   const p = plain(s)
   return (WORDS.exec(p) ?? ACCENTS.exec(p))?.[0]
 }
+// The voice assistant's proper name keeps its accent in the English catalog.
+const catalogPortuguese = (s: string): string | undefined =>
+  portuguese(s.replace(/(?<![\p{L}\p{M}\p{N}_])Curió(?![\p{L}\p{M}\p{N}_])/gu, ' '))
+
 // "pt · en" in one string, for a page that can't know the language yet: the English is beside it.
 const bilingual = (s: string): boolean => s.includes(' · ') && !portuguese(s.split(' · ').at(-1)!)
 
@@ -248,10 +252,17 @@ describe('the screen in English', () => {
     const leaks: string[] = []
     for (const [id, text] of Object.entries(en)) {
       if (!SCREEN.some((g) => id.startsWith(g)) || SKIP_IDS.some((g) => id.startsWith(g))) continue
-      const hit = portuguese(text)
+      const hit = catalogPortuguese(text)
       if (hit) leaks.push(`${id} "${text.slice(0, 80)}" (${hit})`)
     }
     expect(leaks).toEqual([])
+  })
+
+  it('allows Curió as a proper name in the English catalog', () => {
+    expect(catalogPortuguese('Talk with Curió.')).toBeUndefined()
+    expect(catalogPortuguese('Talk with Curió agora.')).toBe('agora')
+    expect(catalogPortuguese('Curiózinho')).toBe('ó')
+    expect(catalogPortuguese('Curió and Café')).toBe('é')
   })
 
   it('shows no Portuguese without its English beside it', () => {
