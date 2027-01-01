@@ -8,6 +8,7 @@ import { questionsOf } from '../../../shared/questions'
 import type { Delegation, Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
 import { stateCue } from '../realtime/cue'
+import { VoiceTurnOrder } from '../realtime/turn-order'
 import { spanOf } from '../routine-runs'
 import { getState, isMine, navigate, personName, realtimeCallTool, realtimeFinish, realtimeRecordTurn, realtimeStart, setTab, toast, useStore } from '../store'
 import { workNow, workOf } from '../work'
@@ -260,14 +261,17 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const grantSessionRef = useRef<string | undefined>(undefined)
   const savedUserTurnRef = useRef<Promise<boolean>>(Promise.resolve(true))
   const recording = useRef(new Set<Promise<boolean>>())
-  const persistTurn = useCallback((convId: string, role: 'user' | 'assistant', text: string): void => {
-    const saved = realtimeRecordTurn(convId, role, text, sessionIdRef.current).then((line) => !!line, () => false)
+  const turnOrder = useRef(new VoiceTurnOrder())
+  const micTimesInput = useRef(false)
+  const persistTurn = useCallback((convId: string, role: 'user' | 'assistant', text: string, at: number): void => {
+    const saved = realtimeRecordTurn(convId, role, text, sessionIdRef.current, at).then((line) => !!line, () => false)
     const writes = recording.current
     writes.add(saved)
     void saved.then(() => writes.delete(saved))
     if (role === 'user') savedUserTurnRef.current = saved
   }, [])
   const recordEnd = useCallback(() => {
+    turnOrder.current.finishOutput()
     const convId = activeConvIdRef.current
     const sessionId = grantSessionRef.current
     activeConvIdRef.current = undefined
@@ -326,6 +330,21 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         }
         return
       }
+      if (ev.type === 'speech-start') {
+        if (ev.role === 'user') turnOrder.current.beginInput(ev.at, ev.turnId)
+        else turnOrder.current.beginOutput(ev.at, ev.turnId)
+        return
+      }
+      if (ev.type === 'interrupted') {
+        // Gemini reports barge-in even if it arrives inside the local mic's pause window.
+        if (micTimesInput.current) turnOrder.current.beginInput(Date.now())
+        setOutputCaption(undefined)
+        return
+      }
+      if (ev.type === 'output-complete') {
+        turnOrder.current.finishOutput()
+        return
+      }
       if (ev.type === 'level') {
         // Both transports report mic RMS × 6. Use a lower threshold once speaking
         // and bridge short gaps so a quiet syllable or a single sample can't flicker.
@@ -333,6 +352,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
           if (speechTimer.current !== null) clearTimeout(speechTimer.current)
           else {
             setUserSpeaking(true)
+            if (micTimesInput.current) turnOrder.current.beginInput(Date.now())
             setInputCaption((caption) => caption?.final ? undefined : caption)
             if (!speakingRef.current) setOutputCaption(undefined)
           }
@@ -359,8 +379,11 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         if (ev.role === 'assistant') setOutputCaption(clean)
         else if (ev.final) setInputCaption(activeConvIdRef.current ? undefined : { text: clean, final: true })
         setItems((prev) => mergeTranscript(prev, { role: ev.role, text: clean, final: ev.final }, () => nextIdRef.current++))
-        if (ev.final && activeConvIdRef.current) {
-          persistTurn(activeConvIdRef.current, ev.role, clean)
+        const convId = activeConvIdRef.current
+        if (ev.final && convId) {
+          const now = Date.now()
+          if (ev.role === 'user') persistTurn(convId, 'user', clean, turnOrder.current.finishInput(now, ev.turnId))
+          else turnOrder.current.finalOutput(now, (at) => persistTurn(convId, 'assistant', clean, at), ev.turnId)
         }
         return
       }
@@ -420,6 +443,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
     transportRef.current = null
     recordEnd()
     recording.current = new Set()
+    turnOrder.current = new VoiceTurnOrder()
     sessionIdRef.current = newVoiceSessionId()
     const requested = sessionIdRef.current
     let started = requested
@@ -454,6 +478,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
       pendingRunsRef.current = (grant.openRequests ?? []).map(({ at, ...run }) => ({ ...run, dispatchedAt: at, resumedAt }))
       setPendingRuns(pendingRunsRef.current)
       activeConvIdRef.current = grant.conversationId || undefined
+      micTimesInput.current = grant.transport === 'websocket'
       const transport = createRealtimeTransport(grant)
       transportRef.current = transport
       await transport.connect(grant, (event) => {
@@ -550,7 +575,7 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
   const sendText = useCallback((text: string): void => {
     const clean = text.trim()
     if (!clean || !transportRef.current) return
-    if (activeConvIdRef.current) persistTurn(activeConvIdRef.current, 'user', clean)
+    if (activeConvIdRef.current) persistTurn(activeConvIdRef.current, 'user', clean, turnOrder.current.typedInput(Date.now()))
     setInputCaption(undefined)
     setOutputCaption(undefined)
     transportRef.current.injectNote(clean, { userInput: true })

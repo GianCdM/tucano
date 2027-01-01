@@ -187,6 +187,8 @@ describe('OpenAI call over WebRTC', () => {
     s.ch.server({ type: 'input_audio_buffer.committed', item_id: 'u1' })
     s.ch.server({ type: 'response.output_audio_transcript.delta', item_id: 'a1', delta: 'Claro, ' })
     s.ch.server({ type: 'response.output_audio_transcript.done', item_id: 'a1', transcript: 'Claro, já peço.' })
+    expect(s.events).toContainEqual({ type: 'output-caption', text: 'Claro, ' })
+    expect(lines()).toEqual([])
     s.ch.server({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'Pede pro Edu.' })
     expect(lines()).toEqual(['user:Pede pro Edu.', 'assistant:Claro, já peço.'])
     // A transcript that never comes holds Eco's line only for a moment.
@@ -206,7 +208,7 @@ describe('OpenAI call over WebRTC', () => {
     expect(s.events.some((e) => e.type === 'tool_call')).toBe(false)
     s.ch.server({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'O Orion subiu às 7h42.' })
     expect(s.events.slice(-2)).toEqual([
-      { type: 'transcript', role: 'user', text: 'O Orion subiu às 7h42.', final: true },
+      { type: 'transcript', role: 'user', text: 'O Orion subiu às 7h42.', final: true, turnId: 'u1' },
       { type: 'tool_call', callId: 'relay', name: 'relay_to_tuca', args: {} }
     ])
     s.t.disconnect()

@@ -8,8 +8,10 @@ export type RealtimeState = 'connecting' | 'listening' | 'speaking' | 'closed'
 export type RealtimeEvent =
   | { type: 'state'; state: RealtimeState; reason?: string }
   | { type: 'level'; input: number; output: number }
-  | { type: 'transcript'; role: 'user' | 'assistant'; text: string; final: boolean }
+  | { type: 'transcript'; role: 'user' | 'assistant'; text: string; final: boolean; turnId?: string }
   | { type: 'input-caption' | 'output-caption'; text: string }
+  | { type: 'speech-start'; role: 'user' | 'assistant'; at: number; turnId?: string }
+  | { type: 'output-complete' }
   | { type: 'interrupted' }
   | { type: 'tool_call'; callId: string; name: string; args: Record<string, unknown> }
   | { type: 'error'; message: string; fatal: boolean }

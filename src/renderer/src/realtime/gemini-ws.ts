@@ -89,6 +89,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private source: MediaStreamAudioSourceNode | null = null
   private activeSources = new Set<AudioBufferSourceNode>()
   private nextPlayTime = 0
+  private outputStarted = false
   private muted = false
   private closed = false
   private setupDone = false
@@ -266,6 +267,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     const content = msg.serverContent
     if (content) {
       if (content.interrupted) {
+        this.outputStarted = false
         this.flushPlayback()
         this.onEvent?.({ type: 'interrupted' })
         this.onEvent?.({ type: 'state', state: 'listening' })
@@ -311,6 +313,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       }
 
       if (content.turnComplete) {
+        this.outputStarted = false
         this.onEvent?.({ type: 'input-caption', text: '' })
         // Gemini's model turn and its input transcription are independent streams.
         if (!this.waitingRelay.length) {
@@ -321,6 +324,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
           this.onEvent?.({ type: 'transcript', role: 'assistant', text: this.lastOutputText, final: true })
           this.lastOutputText = ''
         }
+        this.onEvent?.({ type: 'output-complete' })
         if (this.activeSources.size === 0) {
           this.onEvent?.({ type: 'state', state: 'listening' })
         }
@@ -396,6 +400,10 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     const startAt = Math.max(now + 0.02, this.nextPlayTime)
     this.nextPlayTime = startAt + buffer.duration
     this.activeSources.add(src)
+    if (!this.outputStarted) {
+      this.outputStarted = true
+      this.onEvent?.({ type: 'speech-start', role: 'assistant', at: Date.now() + (startAt - now) * 1000 })
+    }
     this.onEvent?.({ type: 'state', state: 'speaking' })
     this.onEvent?.({ type: 'level', input: 0, output: Math.min(1, rms * 5) })
 

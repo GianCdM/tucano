@@ -42,6 +42,7 @@ const browserDeps = (): WebRtcDeps => ({
 interface ServerEvent {
   type?: string
   item_id?: string
+  response_id?: string
   delta?: string
   transcript?: string
   call_id?: string
@@ -243,6 +244,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     switch (ev.type) {
       case 'input_audio_buffer.speech_started':
         this.resetIdleTimer()
+        this.onEvent?.({ type: 'speech-start', role: 'user', at: Date.now(), turnId: ev.item_id })
         // The server already cut the voice short (WebRTC truncates what wasn't played); the screen follows.
         if (this.speaking) {
           this.speaking = false
@@ -255,6 +257,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
         return
       case 'input_audio_buffer.committed':
         if (ev.item_id) {
+          this.onEvent?.({ type: 'speech-start', role: 'user', at: Date.now(), turnId: ev.item_id })
           if (!this.unheard.size) this.transcriptFailed = false
           this.unheard.add(ev.item_id)
         }
@@ -262,6 +265,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
       case 'output_audio_buffer.started':
         this.resetIdleTimer()
         this.speaking = true
+        this.onEvent?.({ type: 'speech-start', role: 'assistant', at: Date.now(), turnId: ev.response_id })
         this.onEvent?.({ type: 'state', state: 'speaking' })
         return
       case 'output_audio_buffer.stopped':
@@ -288,7 +292,7 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
         this.line('assistant', this.said, ev.item_id, ev.delta)
         return
       case 'response.output_audio_transcript.done':
-        this.finish('assistant', this.said, ev.item_id, ev.transcript)
+        this.finish('assistant', this.said, ev.item_id, ev.transcript, ev.response_id)
         return
       case 'response.created':
         this.responding = true
@@ -348,11 +352,12 @@ export class OpenAIWebRtcTransport implements RealtimeTransport {
     this.emitLine({ type: 'transcript', role, text, final: false })
   }
 
-  private finish(role: 'user' | 'assistant', lines: Map<string, string>, item: string | undefined, transcript: string | undefined): void {
+  private finish(role: 'user' | 'assistant', lines: Map<string, string>, item: string | undefined, transcript: string | undefined, responseId?: string): void {
     const key = item ?? ''
     const text = transcript ?? lines.get(key) ?? ''
     lines.delete(key)
-    if (text.trim()) this.emitLine({ type: 'transcript', role, text, final: true })
+    const turnId = role === 'user' ? item : responseId
+    if (text.trim()) this.emitLine({ type: 'transcript', role, text, final: true, ...(turnId ? { turnId } : {}) })
     else if (role === 'user') this.transcriptFailed = true
     if (role === 'user' && this.unheard.delete(key) && this.unheard.size === 0) this.releaseHeld()
   }
