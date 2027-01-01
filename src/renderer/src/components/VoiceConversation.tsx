@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { L, locale } from '../../../shared/lang'
 import { DEFAULT_REALTIME_PROVIDER, type RealtimeDispatchedRun } from '../../../shared/realtime'
+import { VOICE_CLOCK_TOOL, voiceLocalTime } from '../../../shared/realtime-clock'
 import { questionsOf } from '../../../shared/questions'
 import type { Delegation, Message } from '../../../shared/types'
 import { createRealtimeTransport, type RealtimeEvent, type RealtimeState, type RealtimeTransport } from '../realtime'
@@ -364,6 +365,10 @@ export function useRealtimeSession(conversationId: string | undefined): Realtime
         return
       }
       if (ev.type === 'tool_call') {
+        if (ev.name === VOICE_CLOCK_TOOL) {
+          transportRef.current?.sendToolResult(ev.callId, voiceLocalTime(Intl.DateTimeFormat().resolvedOptions().timeZone))
+          return
+        }
         if (ev.name === 'end_conversation') {
           transportRef.current?.sendToolResult(ev.callId, { ok: true, ending: true })
           endingByAssistantRef.current = true

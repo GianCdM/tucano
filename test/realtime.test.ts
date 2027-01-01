@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildRealtimeContext, buildRealtimeTools, geminiProvider, requestState, selectRecentTurns, type VoiceRequest } from '../src/core/realtime'
 import { resolveVoiceContext, REALTIME_CONVERSATION_NAME, type RealtimeConfigView, type RealtimeOptions, type RealtimeSessionGrant } from '../src/shared/realtime'
+import { voiceLocalTime } from '../src/shared/realtime-clock'
 import { setLang } from '../src/shared/lang'
 import type { Agent, Message, Settings } from '../src/shared/types'
 import type { Snapshot } from '../src/shared/rpc'
@@ -52,11 +53,21 @@ describe('realtime voice helpers', () => {
   it("takes the MCP's own parameters for reading and answering, as the Live API takes them", () => {
     const mcp = { type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } }, additionalProperties: false } } }, required: ['message'], additionalProperties: false }
     const tools = buildRealtimeTools((n) => (n === 'answer_question' ? mcp : undefined))
-    expect(tools.map((t) => t.name)).toEqual(['send_message', 'list_conversations', 'get_state', 'read_conversation', 'answer_question', 'agent_activity', 'end_conversation'])
+    expect(tools.map((t) => t.name)).toEqual(['send_message', 'list_conversations', 'get_state', 'read_conversation', 'answer_question', 'agent_activity', 'get_local_time', 'end_conversation'])
     expect(tools.find((t) => t.name === 'answer_question')?.parameters).toBe(mcp)
     // The Live API's parameters are an OpenAPI subset: additionalProperties, anywhere, fails the setup.
     expect(JSON.stringify(geminiSchema(mcp))).not.toContain('additionalProperties')
     expect(geminiSchema(mcp)).toEqual({ type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { chosen: { type: 'array', items: { type: 'integer' } } } } } }, required: ['message'] })
+  })
+
+  it('formats the local calendar date and time with the requested zone', () => {
+    setLang('en')
+    const now = new Date('2027-01-01T02:50:00Z')
+    const time = voiceLocalTime('America/Sao_Paulo', now)
+    expect(time.timeZone).toBe('America/Sao_Paulo')
+    expect(time.local).toContain('December 31, 2026')
+    expect(time.local).toContain('23:50:00')
+    expect(voiceLocalTime('Invalid/Zone', now).timeZone).toBe('UTC')
   })
 
   it('resolves per-provider context presets and custom overrides', () => {
@@ -357,11 +368,13 @@ describe('realtime RPC integration in core', () => {
     )
 
     // The Settings microphone test has its own session and cannot read or create chat messages.
-    const preview = await client.call<RealtimeSessionGrant>('realtimeStart', { preview: true })
+    const preview = await client.call<RealtimeSessionGrant>('realtimeStart', { preview: true, timeZone: 'America/Sao_Paulo' })
+    expect(preview.systemPrompt).toContain('America/Sao_Paulo')
+    expect(preview.systemPrompt).toContain('get_local_time')
     expect(preview.conversationId).toBe('')
     expect(preview.recentTurns).toEqual([])
     expect(preview.sessionId).toBeUndefined()
-    expect(preview.tools.map((t) => t.name)).toEqual(['end_conversation'])
+    expect(preview.tools.map((t) => t.name)).toEqual(['get_local_time', 'end_conversation'])
     expect((await client.call<Snapshot>('snapshot')).conversations).toEqual(snap.conversations)
 
     const grant = await client.call<RealtimeSessionGrant>('realtimeStart', {})

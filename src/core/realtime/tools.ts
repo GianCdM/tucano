@@ -3,6 +3,7 @@
 // for. What only a call has stays here: sending without waiting (the screen follows the request), what an agent
 // is on now, and hanging up.
 import { L } from '../../shared/lang'
+import { VOICE_CLOCK_TOOL } from '../../shared/realtime-clock'
 import type { RealtimeToolDecl } from '../../shared/realtime'
 
 export const VOICE_MCP_TOOLS = ['list_conversations', 'get_state', 'read_conversation', 'answer_question'] as const
@@ -54,8 +55,17 @@ export function buildRealtimeTools(mcpSchema: (name: string) => Record<string, u
         properties: { agent: { type: 'string', description: L('core.realtime.tool.agentActivity.agent') } }
       }
     },
+    localVoiceTimeTool(),
     endVoiceConversationTool()
   ]
+}
+
+export function localVoiceTimeTool(): RealtimeToolDecl {
+  return {
+    name: VOICE_CLOCK_TOOL,
+    description: L('core.realtime.tool.localTime.description'),
+    parameters: { type: 'object', properties: {} }
+  }
 }
 
 export function endVoiceConversationTool(): RealtimeToolDecl {

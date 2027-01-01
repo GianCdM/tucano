@@ -70,7 +70,7 @@ it('relays only the current call’s literal words to the built-in Tuca and caps
   const grant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: source })
   const { conversationId, sessionId } = grant
   expect(sessionId).toBeTruthy()
-  expect(grant.tools.map((t) => t.name)).toEqual(['relay_to_tuca', 'agent_activity', 'end_conversation'])
+  expect(grant.tools.map((t) => t.name)).toEqual(['relay_to_tuca', 'agent_activity', 'get_local_time', 'end_conversation'])
   expect(grant.systemPrompt).not.toContain('send_message')
   const tool = (name: string, args = {}, call = sessionId) => client.call<RealtimeToolResult>('realtimeCallTool', { conversationId, name, args, sessionId: call })
   const line = (text: string, role = 'user', call = sessionId) => client.call<{ id: string }>('realtimeRecordTurn', { conversationId, role, text, sessionId: call })

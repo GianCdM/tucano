@@ -1335,7 +1335,10 @@ export const realtimeConfigure = (p: { useTuca?: boolean; enabled?: boolean; pro
   call('realtimeConfigure', p)
 export const realtimeOptions = (provider: RealtimeProviderId): Promise<RealtimeOptions> => call('realtimeOptions', { provider })
 export const realtimeStart = (conversationId?: string, preview = false): Promise<RealtimeSessionGrant> =>
-  call('realtimeStart', preview ? { preview: true } : conversationId ? { conversationId } : {})
+  call('realtimeStart', {
+    ...(preview ? { preview: true } : conversationId ? { conversationId } : {}),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
+  })
 export const realtimeRecordTurn = (
   conversationId: string,
   role: 'user' | 'assistant',

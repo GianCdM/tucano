@@ -4,7 +4,7 @@
 import { appLinks, isComposio, MANAGE_CONNECTIONS } from '../shared/composio'
 import { voiceRefusal } from '../shared/voice'
 import { ModelDownload, Transcriber, VOICE_MODELS, voiceStatus, warmUp } from './transcribe'
-import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, endVoiceConversationTool, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
+import { buildRealtimeConfigView, buildRealtimeContext, buildRealtimeTools, endVoiceConversationTool, localVoiceTimeTool, VOICE_MCP_TOOLS, getRealtimeProvider, isRealtimeProvider, realtimeSecret, requestState, sanitizeProviderSettings, type VoiceRequest } from './realtime'
 import { mentioned } from './context'
 import { agentActivity } from './agent-activity'
 import { basicRealtimeOptions, chosenModel, DEFAULT_REALTIME_PROVIDER, REALTIME_CONVERSATION_NAME, REALTIME_PROVIDER_DEFAULTS, resolveIdleTimeoutSec, resolveVoiceContext, type RealtimeProviderId, type RealtimeSettings, type RealtimeToolResult, type VoiceProviderSettings } from '../shared/realtime'
@@ -16,6 +16,7 @@ import { isLimited, localUrl, resolveLocal, type LocalReach } from './local-path
 import { basename, join, resolve, sep } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { MessagePortMain } from 'electron'
+import { voiceLocalTime } from '../shared/realtime-clock'
 import { L, LANGS, inLang, isLang, lang, langOf, locale, setLang, type Lang } from '../shared/lang'
 import { isPersonPicture } from '../shared/person-picture'
 import { validateWorkspacePicture } from '../shared/workspace-picture'
@@ -4545,7 +4546,7 @@ const api: Handlers = {
     return impl.listOptions(apiKey, settings().language === 'en' ? 'en-US' : 'pt-BR')
   },
 
-  realtimeStart: async ({ conversationId, preview } = {}, ctx) => {
+  realtimeStart: async ({ conversationId, preview, timeZone } = {}, ctx) => {
     const s = settings()
     const cfg = s.realtime ?? {}
     const useTuca = cfg.useTuca === true
@@ -4565,13 +4566,15 @@ const api: Handlers = {
       compressionTokens: resolvedCtx.compressionTokens,
       ...(/^[a-z]{2}$/.test(s.language ?? '') ? { language: s.language } : {})
     }
+    const local = voiceLocalTime(timeZone ?? 'UTC')
+    const clock = L('core.realtime.localTimeAtStart', { local: local.local, timeZone: local.timeZone })
     // Settings previews have no workspace context or registered call to which a transcript could be written.
     if (preview) return provider.mintSession({
       ...options,
       conversationId: '',
-      systemPrompt: L('core.realtime.previewPrompt'),
+      systemPrompt: `${L('core.realtime.previewPrompt')}\n\n${clock}`,
       recentTurns: [],
-      tools: [endVoiceConversationTool()]
+      tools: [localVoiceTimeTool(), endVoiceConversationTool()]
     })
 
     let convId = conversationId
@@ -4713,7 +4716,7 @@ const api: Handlers = {
     const session = await provider.mintSession({
       ...options,
       conversationId: convId,
-      systemPrompt: built.systemPrompt,
+      systemPrompt: `${built.systemPrompt}\n\n${clock}`,
       vocabulary,
       recentTurns: built.recentTurns,
       tools: buildRealtimeTools((n) => mcpDoor.toolsFor('talk').find((t) => t.name === n)?.inputSchema, useTuca)
