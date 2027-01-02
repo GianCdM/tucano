@@ -4,13 +4,13 @@ import type { Engine } from '../engines/types'
 import type { ToolDef } from '../gateway'
 
 export async function planVoiceRequest(
-  engine: Engine, model: string, cwd: string, agents: readonly Agent[], original: string, brief?: VoiceRelayBrief
+  engine: Engine, model: string, cwd: string, agents: readonly Agent[], original: string, brief: VoiceRelayBrief | undefined, signal: AbortSignal
 ): Promise<{ agent: Agent; text?: string } | undefined> {
   const roster = agents.map(({ handle, name, role }) => ({ handle, name, role }))
   const prompt = JSON.stringify({ roster, transcript: original, brief })
   let text = ''
   for await (const event of engine.run({
-    model, cwd, effort: 'low', signal: AbortSignal.timeout(15_000),
+    model, cwd, effort: 'low', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     system: L('core.realtime.internalTuca'), prompt
   })) {
     if (event.type === 'text') text += event.delta

@@ -205,6 +205,7 @@ export type RealtimeSessionGrant = (
       recentTurns: RealtimeTurn[]
       tools: RealtimeToolDecl[]
       compressionTokens: number
+      language?: string
     }
   | {
       transport: 'webrtc'

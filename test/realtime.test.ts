@@ -49,6 +49,7 @@ describe('realtime voice helpers', () => {
     const tools = buildRealtimeTools(false)
     expect(tools.map((t) => t.name)).toEqual([
       'send_message',
+      'cancel_voice_request',
       'list_conversations',
       'get_state',
       'read_conversation',

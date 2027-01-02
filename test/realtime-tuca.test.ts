@@ -7,7 +7,7 @@ import type { RealtimeSessionGrant, RealtimeToolResult } from '../src/shared/rea
 import { bootCore } from './helpers/core'
 
 const usage = { inputTokens: 50, cacheReadTokens: 0, outputTokens: 20 }
-const fixture = vi.hoisted(() => ({ plans: [] as string[], ordinaryTool: undefined as CallToolResult | undefined }))
+const fixture = vi.hoisted(() => ({ plans: [] as string[], planning: undefined as { started: () => void; release: Promise<void> } | undefined, ordinaryTool: undefined as CallToolResult | undefined }))
 
 vi.mock('../src/core/engines/fake', async (original) => {
   const actual = await original<typeof import('../src/core/engines/fake')>()
@@ -19,6 +19,11 @@ vi.mock('../src/core/engines/fake', async (original) => {
         if (turn.system.startsWith('Você é a Tuca e vai escolher')) {
           expect(turn.mcpUrl).toBeUndefined()
           fixture.plans.push(turn.prompt)
+          if (fixture.planning) {
+            fixture.planning.started()
+            await fixture.planning.release
+            turn.signal?.throwIfAborted()
+          }
           const { roster } = JSON.parse(turn.prompt) as { roster: Array<{ handle: string }> }
           yield { type: 'done' as const, text: JSON.stringify({ handle: roster[0]?.handle, text: 'Verify the report timestamp.' }), usage }
         } else if (turn.mcpUrl && turn.prompt.includes('Test ordinary voice tool scope.')) {
@@ -52,8 +57,8 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
   const { sessionId, tools } = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId })
   expect(tools.map((t) => t.name)).toContain('relay_to_tuca')
   expect(tools.map((t) => t.name)).not.toContain('send_message')
-  const tool = (name: string, args = {}, session = sessionId) =>
-    client.call<RealtimeToolResult>('realtimeCallTool', { conversationId, name, args, sessionId: session })
+  const tool = (name: string, args = {}, session = sessionId, callId?: string) =>
+    client.call<RealtimeToolResult>('realtimeCallTool', { conversationId, name, args, sessionId: session, callId })
   const line = (text: string, role = 'user', session = sessionId) =>
     client.call<{ id: string }>('realtimeRecordTurn', { conversationId, role, text, sessionId: session })
 
@@ -62,6 +67,7 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
   const other = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId })
   await line('Private to a separate call.', 'user', other.sessionId)
   await line('Curió’s words.', 'assistant')
+  await line('Unrelated audio from a previous turn.')
   const original = 'Can you look at the report timestamp?'
   const spoken = await line(original)
   const sent = await tool('relay_to_tuca')
@@ -81,8 +87,8 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
       conversationId, author: { kind: 'person' }, text: `@${executor!.handle}\n\nVerify the report timestamp.`,
       voiceRelayBrief: { original, rewrittenBy: 'tuca' }
     })
-    expect(messages.find((m) => m.id === spoken.id)?.voiceRequest).toEqual({ conversationId, messageId: root })
-    expect(messages.some((m) => m.threadId === root && m.author.kind === 'agent' && m.author.id === executor!.id && m.run?.replyTo === root && m.run?.status === 'done')).toBe(true)
+    expect(messages.find((m) => m.id === spoken.id)?.voiceRequest).toEqual({ conversationId, messageId: root, threadId: root })
+    expect(messages.some((m) => m.threadId === root && m.author.kind === 'agent' && m.author.id === executor!.id && m.run?.replyTo === root && m.run?.status === 'done' && m.run?.voiceFinal === true)).toBe(true)
     expect(messages.some((m) => m.conversationId === tuca.conversationId && m.author.kind === 'person')).toBe(false)
     expect(messages.find((m) => m.id === followId)).toMatchObject({ threadId: root })
     expect(messages.find((m) => m.id === followUp.id)?.voiceRequest).toEqual({ conversationId, messageId: followId, threadId: root })
@@ -106,6 +112,33 @@ it('posts through Tuca internally, honors an explicit alternative and keeps the 
   })
   await client.call('sendMessage', { conversationId: tuca.conversationId, text: 'Test ordinary voice tool scope.' })
   await vi.waitFor(() => expect(fixture.ordinaryTool?.isError).toBe(true))
+
+  expect(await tool('cancel_voice_request', {}, named.sessionId)).toMatchObject({ ok: true, output: { status: 'already_dispatched' } })
+
+  for (const cancel of [
+    () => line('Cancela.'),
+    () => tool('cancel_voice_request', {}),
+    () => tool('cancel_voice_request', { call_id: 'in-flight' })
+  ]) {
+    let planningStarted!: () => void
+    let releasePlanning!: () => void
+    const started = new Promise<void>((resolve) => { planningStarted = resolve })
+    const release = new Promise<void>((resolve) => { releasePlanning = resolve })
+    fixture.planning = { started: planningStarted, release }
+    await line('Check the confidential totals.')
+    const pending = tool('relay_to_tuca', {}, sessionId, 'in-flight')
+    await Promise.race([started, pending])
+    try {
+      await cancel()
+      expect(await tool('cancel_voice_request')).toMatchObject({ ok: true, output: { status: 'cancelled' } })
+    } finally {
+      fixture.planning = undefined
+      releasePlanning()
+    }
+    expect(await pending).toMatchObject({ ok: true, output: { status: 'cancelled' } })
+    expect((await snapshot()).messages.some((m) => m.voiceRelayBrief?.original?.includes('confidential totals'))).toBe(false)
+    expect((await tool('relay_to_tuca')).ok).toBe(false)
+  }
 
   await client.call('realtimeConfigure', { useTuca: false })
   expect((await tool('send_message', { text: 'Still relay mode' })).ok).toBe(false)

@@ -66,12 +66,13 @@ afterEach(() => {
 })
 
 describe('Curió independent Live API tool schemas', () => {
-  it('exposes the 10 uniform tools per mode (11 distinct total) with flat Live-API-safe schemas', () => {
+  it('exposes the 11 uniform tools per mode (12 distinct total) with flat Live-API-safe schemas', () => {
     const withTuca = buildRealtimeTools(true)
     const direct = buildRealtimeTools(false)
 
     expect(withTuca.map((t) => t.name)).toEqual([
       'relay_to_tuca',
+      'cancel_voice_request',
       'list_conversations',
       'get_state',
       'read_conversation',
@@ -84,6 +85,7 @@ describe('Curió independent Live API tool schemas', () => {
     ])
     expect(direct.map((t) => t.name)).toEqual([
       'send_message',
+      'cancel_voice_request',
       'list_conversations',
       'get_state',
       'read_conversation',
@@ -99,7 +101,7 @@ describe('Curió independent Live API tool schemas', () => {
       expect(handoff.parameters['properties']).toMatchObject({ new_thread: { type: 'boolean' } })
     }
     const all = [...withTuca, direct[0]!]
-    expect(new Set(all.map((t) => t.name)).size).toBe(11)
+    expect(new Set(all.map((t) => t.name)).size).toBe(12)
 
     for (const tool of all) {
       // Schemas must be identical after Gemini OpenAPI filtering and OpenAI filtering (no unsupported keys).
@@ -118,7 +120,7 @@ describe('Curió independent Live API tool schemas', () => {
     }
   })
 
-  it('localizes all 11 tool descriptions without Portuguese leaks in English', () => {
+  it('localizes all 12 tool descriptions without Portuguese leaks in English', () => {
     setLang('en')
     const ptWord = /\b(não|você|para|conversa|conversas|mensagem|mensagens|resposta|perguntas|aprovação|aprovações|agente|agentes)\b/iu
     for (const tool of [...buildRealtimeTools(true), ...buildRealtimeTools(false)]) {
@@ -248,6 +250,7 @@ describe('Curió independent tools integration in core', () => {
     const grant = await client.call<RealtimeSessionGrant>('realtimeStart', { conversationId: chId, threadId: longMsgId })
     expect(grant.tools.map((t) => t.name)).toEqual([
       'relay_to_tuca',
+      'cancel_voice_request',
       'list_conversations',
       'get_state',
       'read_conversation',
@@ -266,6 +269,8 @@ describe('Curió independent tools integration in core', () => {
         args,
         sessionId: grant.sessionId
       })
+
+    expect(grant.systemPrompt).toContain(L('core.realtime.handoffPriority'))
 
     // send_message stays blocked when useTuca is enabled.
     expect((await call('send_message', { to: '#ops', text: 'nope', agents: [agent.name] })).ok).toBe(false)

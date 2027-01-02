@@ -41,6 +41,11 @@ export function buildRealtimeTools(useTuca = false): RealtimeToolDecl[] {
   return [
     handoff,
     {
+      name: 'cancel_voice_request',
+      description: L('core.realtime.tool.cancelVoiceRequest'),
+      parameters: { type: 'object', properties: {} }
+    },
+    {
       name: 'list_conversations',
       description: L('core.realtime.tool.listConversations.description'),
       parameters: {

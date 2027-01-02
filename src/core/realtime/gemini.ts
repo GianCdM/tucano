@@ -161,7 +161,8 @@ export const geminiProvider: RealtimeProvider = {
       systemPrompt: input.systemPrompt,
       recentTurns: input.recentTurns,
       tools: input.tools.map((t) => ({ ...t, parameters: geminiSchema(t.parameters) as Record<string, unknown> })),
-      compressionTokens: input.compressionTokens
+      compressionTokens: input.compressionTokens,
+      ...(input.language ? { language: input.language } : {})
     }
   }
 }

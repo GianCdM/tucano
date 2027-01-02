@@ -139,6 +139,7 @@ export function buildRealtimeContext(input: BuildRealtimeContextInput): BuiltRea
       : ''
     return [
       L(input.useTuca ? 'core.realtime.relayPrompt' : 'core.realtime.systemPromptBase'),
+      L('core.realtime.handoffPriority'),
       L('core.realtime.tool.handoff.newThread'),
       [who, about].filter(Boolean).join(' '),
       where,
@@ -178,7 +179,7 @@ export function requestState(
 ): { state: VoiceRequestState; reply?: string } {
   const reply = messages.findLast((m) =>
     m.author.kind === 'agent' && (!agentId || m.author.id === agentId) &&
-    (m.run?.replyTo === request.id || m.run?.job === request.id || (!request.voiceRelayBrief?.original && m.threadId === request.id))
+    ((m.run?.replyTo ?? m.run?.job) === request.id || (!request.voiceRelayBrief?.original && m.threadId === request.id))
   )
   if (!reply) return { state: 'not_started' }
   const status = reply.run?.status ?? 'done'

@@ -13,6 +13,7 @@ export type RealtimeEvent =
   | { type: 'speech-start'; role: 'user' | 'assistant'; at: number; turnId?: string }
   | { type: 'output-complete' }
   | { type: 'interrupted' }
+  | { type: 'tool-cancelled'; callId: string }
   | { type: 'tool_call'; callId: string; name: string; args: Record<string, unknown> }
   | { type: 'error'; message: string; fatal: boolean }
 

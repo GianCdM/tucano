@@ -11,6 +11,9 @@ const INPUT_RATE = 16_000
 const OUTPUT_RATE = 24_000
 const PLAYBACK_METER_MS = 100
 const SPEECH_RMS_THRESHOLD = 0.015
+const SPEECH_PAUSE_MS = 430
+const ECHO_TAIL_MS = 400
+const INPUT_TRANSCRIPT_GRACE_MS = 2500
 const RELAY_TRANSCRIPT_TIMEOUT_MS = 8_000
 const RELAY_TRANSCRIPT_SETTLE_MS = 750
 
@@ -119,6 +122,8 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
   private nextPlayTime = 0
   private outputStarted = false
   private lastMicSpeechAt = -Infinity
+  private lastPlaybackAt = -Infinity
+  private playbackRms = 0
   private discardOutput = false
   private muted = false
   private closed = false
@@ -146,6 +151,9 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     this.onEvent = onEvent
     this.idleTimeoutMs = grant.idleTimeoutSec * 1000
     this.lastInputText = ''
+    this.inputFinal = false
+    this.lastMicSpeechAt = this.lastPlaybackAt = -Infinity
+    this.playbackRms = 0
     this.lastOutputText = ''
     this.cancelledCalls.clear()
     this.callNames.clear()
@@ -191,7 +199,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
               : {})
           },
           systemInstruction: { parts: [{ text: grant.systemPrompt }] },
-          inputAudioTranscription: {},
+          inputAudioTranscription: grant.language ? { languageCodes: [grant.language] } : {},
           outputAudioTranscription: {},
           contextWindowCompression: {
             slidingWindow: { targetTokens: String(grant.compressionTokens) }
@@ -282,9 +290,21 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
       if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupDone) return
       if (this.muted) return
       const data = e.inputBuffer.getChannelData(0)
-      const { b64, rms } = floatToPcm16Base64(resample(data))
-      if (rms >= SPEECH_RMS_THRESHOLD) {
-        this.lastMicSpeechAt = Date.now()
+      const samples = resample(data)
+      const { b64, rms } = floatToPcm16Base64(samples)
+      const now = Date.now()
+      const playing = rmsOf(this.outMeter)
+      if (playing >= SPEECH_RMS_THRESHOLD) {
+        this.playbackRms = playing
+        this.lastPlaybackAt = now
+      }
+      // The browser's canceller may leave a delayed playback signal on a Bluetooth speaker.
+      // Use the actual output level, including its tail, before treating leakage as barge-in.
+      const echo = now - this.lastPlaybackAt < ECHO_TAIL_MS && rms < this.playbackRms * 0.65
+      const heard = !echo && rms >= SPEECH_RMS_THRESHOLD
+      if (heard) {
+        if (now - this.lastMicSpeechAt >= SPEECH_PAUSE_MS && !this.lastInputText) this.inputFinal = false
+        this.lastMicSpeechAt = now
         this.resetIdleTimer()
         if (this.outputStarted || this.activeSources.size) {
           this.discardOutput = this.outputStarted
@@ -294,13 +314,15 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
           this.playbackEnded()
         }
       }
-      this.inputLevel = Math.min(1, rms * 6)
+      this.inputLevel = heard ? Math.min(1, rms * 6) : 0
       this.emitLevels()
       this.ws.send(
         JSON.stringify({
           realtimeInput: {
             audio: {
-              data: b64,
+              data: heard || (!echo && now - this.lastMicSpeechAt < SPEECH_PAUSE_MS)
+                ? b64
+                : btoa('\0'.repeat(samples.length * 2)),
               mimeType: `audio/pcm;rate=${INPUT_RATE}`
             }
           }
@@ -325,12 +347,13 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
 
       // Interim updates can revise a hypothesis. Keep them out of the final
       // transcript accumulator and the relay's transcript-settling logic.
-      if (content.interimInputTranscription?.text !== undefined) {
+      const heardInput = !this.inCtx || !!this.lastInputText || Date.now() - this.lastMicSpeechAt < INPUT_TRANSCRIPT_GRACE_MS
+      if (heardInput && content.interimInputTranscription?.text !== undefined) {
         this.resetIdleTimer()
         this.onEvent?.({ type: 'input-caption', text: content.interimInputTranscription.text })
       }
 
-      if (content.inputTranscription) {
+      if (heardInput && content.inputTranscription) {
         this.resetIdleTimer()
         // Pieces carry their own spacing (one may end in a space, another cut a word in half): kept raw,
         // trimmed only where the line is shown and saved.
@@ -406,8 +429,10 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     if (msg.toolCallCancellation?.ids?.length) {
       const cancelled = new Set(msg.toolCallCancellation.ids)
       for (const id of cancelled) {
+        const name = this.callNames.get(id)
         this.cancelledCalls.add(id)
         this.callNames.delete(id)
+        if (name === 'send_message' || name === 'relay_to_tuca') this.onEvent?.({ type: 'tool-cancelled', callId: id })
       }
       this.waitingRelay = this.waitingRelay.filter((call) => !cancelled.has(call.callId))
       if (!this.waitingRelay.length && (this.relayTimer || this.relaySettleTimer)) this.releaseRelay()
@@ -430,6 +455,7 @@ export class GeminiWebSocketTransport implements RealtimeTransport {
     this.lastInputText = ''
     if (!text.trim()) return
     this.inputFinal = true
+    this.lastMicSpeechAt = -Infinity
     this.onEvent?.({ type: 'transcript', role: 'user', text, final: true })
     if (this.waitingRelay.length) this.releaseRelay()
   }

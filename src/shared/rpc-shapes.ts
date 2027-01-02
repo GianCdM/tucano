@@ -79,7 +79,7 @@ export const SHAPES: Record<Method, Record<string, string>> = {
   realtimeStart: { conversationId: 's?', threadId: 's?', preview: 'b?', timeZone: 's?' },
   realtimeRecordTurn: { conversationId: 's', role: '[user,assistant]', text: 's', sessionId: 's?', at: 'n?' },
   realtimeFinish: { conversationId: 's', sessionId: 's' },
-  realtimeCallTool: { conversationId: 's', name: 's', args: 'o', sessionId: 's?' },
+  realtimeCallTool: { conversationId: 's', name: 's', args: 'o', sessionId: 's?', callId: 's?' },
   localPath: { messageId: 's', path: 's' },
   openLocal: { messageId: 's', path: 's', how: '[open,reveal]' },
   loginEngine: { engine: 's', screen: 'b?' },

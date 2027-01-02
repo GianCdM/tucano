@@ -1359,8 +1359,9 @@ export const realtimeCallTool = (
   conversationId: string,
   name: string,
   args: Record<string, unknown>,
-  sessionId?: string
-): Promise<RealtimeToolResult> => call('realtimeCallTool', { conversationId, name, args, ...(sessionId ? { sessionId } : {}) })
+  sessionId?: string,
+  callId?: string
+): Promise<RealtimeToolResult> => call('realtimeCallTool', { conversationId, name, args, ...(sessionId ? { sessionId } : {}), ...(callId ? { callId } : {}) })
 // On a server, the sign-in runs in its own terminal and shows here (LoginTerminal.tsx): screen comes
 // back, and the window opens. Elsewhere, a terminal of the computer's opens, as before.
 export const loginEngine = async (engine: keyof Settings['engines']): Promise<{ opened: boolean; command: string }> => {

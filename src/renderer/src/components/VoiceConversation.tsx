@@ -125,7 +125,7 @@ const OVER: readonly (WorkState | undefined)[] = ['done', 'stopped', 'failed']
 const matchesVoiceRequest = (request: PendingAgentRun, message: Message): boolean => {
   if (request.threadId) {
     return message.threadId === request.threadId &&
-      (message.run?.job === request.messageId || message.run?.replyTo === request.messageId)
+      (message.run?.replyTo ?? message.run?.job) === request.messageId
   }
   return request.relay ? message.run?.job === request.messageId : message.at >= request.dispatchedAt - 2000
 }
@@ -151,9 +151,8 @@ export function checkPending(
     const job = theirs.find((m) => m.run?.job)?.run?.job
     const state = job ? work(job) : undefined
     // Work view can mark a delegation done before the Tuca has written its answer.
-    const terminal = p.relay
-      ? ended.findLast((m) => m.run?.voiceFinal)
-      : ended.length > 0 && (job ? OVER.includes(state) : true) ? ended.at(-1) : undefined
+    const final = ended.findLast((m) => m.run?.voiceFinal)
+    const terminal = final ?? (!p.relay && (!job || OVER.includes(state)) ? ended.at(-1) : undefined)
     const fresh = ended.filter((m) => !notified.has(m.id))
     const nameOf = (m: Message): string => (m.author.kind === 'agent' && agentName(m.author.id)) || p.agentName || p.targetName
     if (terminal) {
@@ -332,6 +331,7 @@ export function useRealtimeSession(conversationId: string | undefined, threadId?
     void Promise.all(recording.current).then(() => realtimeFinish(convId, sessionId)).catch(() => {})
   }, [])
   const pendingRunsRef = useRef<PendingAgentRun[]>([])
+  const cancelledTools = useRef(new Set<string>())
   const notifiedMsgsRef = useRef<Set<string>>(new Set())
   const activityToldRef = useRef(new Map<string, { line: string; at: number }>())
   const baseIdleMsRef = useRef(60_000)
@@ -455,6 +455,15 @@ export function useRealtimeSession(conversationId: string | undefined, threadId?
         }
         return
       }
+      if (ev.type === 'tool-cancelled') {
+        const conversationId = activeConvIdRef.current
+        const sessionId = grantSessionRef.current
+        if (conversationId && sessionId) {
+          cancelledTools.current.add(ev.callId)
+          void realtimeCallTool(conversationId, 'cancel_voice_request', { call_id: ev.callId }, sessionId).catch(() => {})
+        }
+        return
+      }
       if (ev.type === 'tool_call') {
         if (ev.name === VOICE_CLOCK_TOOL) {
           transportRef.current?.sendToolResult(ev.callId, voiceLocalTime(Intl.DateTimeFormat().resolvedOptions().timeZone))
@@ -483,8 +492,8 @@ export function useRealtimeSession(conversationId: string | undefined, threadId?
           if ((ev.name === 'relay_to_tuca' || ev.name === 'send_message') && !await savedUserTurnRef.current) {
             throw new Error(L('ui.voiceConversation.noRelayTranscript'))
           }
-          if (transport !== transportRef.current || activeConvIdRef.current !== convId) return undefined
-          return realtimeCallTool(convId, ev.name, ev.args, sessionId)
+          if (transport !== transportRef.current || activeConvIdRef.current !== convId || cancelledTools.current.has(ev.callId)) return undefined
+          return realtimeCallTool(convId, ev.name, ev.args, sessionId, ev.callId)
         }
         void dispatch()
           .then((res) => {
@@ -525,6 +534,7 @@ export function useRealtimeSession(conversationId: string | undefined, threadId?
     setSessionId(requested)
     joinedRef.current = false
     pendingRunsRef.current = []
+    cancelledTools.current.clear()
     notifiedMsgsRef.current.clear()
     activityToldRef.current.clear()
     lastUserSpeechEndedAtRef.current = 0
@@ -616,7 +626,7 @@ export function useRealtimeSession(conversationId: string | undefined, threadId?
     })
     if (pause.ready) {
       const step = checkPending(pendingRunsRef.current, messages, nameOf, now, notifiedMsgsRef.current, (job) => workOf(s, job)?.state, delegations)
-      for (const note of step.notes) transportRef.current?.injectNote(note)
+      if (step.notes.length) transportRef.current?.injectNote(step.notes.join('\n\n'))
       if (step.changed) {
         pendingRunsRef.current = step.remaining
         setPendingRuns(step.remaining)
@@ -802,9 +812,10 @@ function phaseText(phase: CallPhase, view: CallView | undefined): { pill: string
 function VoiceRequestButton({ request }: { request: NonNullable<Message['voiceRequest']> }): ReactNode {
   const go = (): void => {
     const { conversationId, messageId } = request
-    const threadId = request.threadId ?? getState().messages[conversationId]?.find((m) => m.id === messageId)?.threadId
+    const message = getState().messages[conversationId]?.find((m) => m.id === messageId)
+    const threadId = request.threadId ?? message?.threadId ?? (message?.voiceRelayBrief?.original ? messageId : undefined)
     navigate({ kind: 'conversation', id: conversationId, message: threadId ?? messageId })
-    if (threadId) openThread(threadId, messageId)
+    if (threadId) openThread(threadId, threadId === messageId ? undefined : messageId)
   }
   return (
     <button type="button" className="btn btn--ghost btn--sm" onClick={go}>

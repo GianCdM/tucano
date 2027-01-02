@@ -27,6 +27,7 @@ class FakeSocket {
   readyState = FakeSocket.OPEN
   send = vi.fn<(data: string) => void>()
   close = vi.fn()
+  onopen?: () => void
   onmessage?: (event: { data: string }) => Promise<void>
 
   constructor() { FakeSocket.instance = this }
@@ -41,7 +42,8 @@ class FakeAudioContext {
   destination = {}
   processor = { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: (_event: { inputBuffer: { getChannelData: () => Float32Array } }) => {} }
   createGain = vi.fn(() => ({ connect: vi.fn() }))
-  createAnalyser = vi.fn(() => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) }))
+  playbackRms = 0
+  createAnalyser = vi.fn(() => ({ fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(this.playbackRms) }))
   createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
   createScriptProcessor = vi.fn(() => this.processor)
   createBuffer = vi.fn((_channels: number, length: number, rate: number) => ({
@@ -135,6 +137,47 @@ it('stops queued playback as soon as the microphone hears the person', async () 
     expect(source.stop).toHaveBeenCalledOnce()
     await send(chunk)
     expect(output!.createBufferSource).toHaveBeenCalledOnce()
+  } finally {
+    transport.disconnect()
+    await vi.runAllTimersAsync()
+  }
+})
+
+it('filters returned speaker audio without cutting off playback and still lets louder speech interrupt', async () => {
+  vi.useFakeTimers()
+  vi.mocked(routeThroughWebRtc).mockResolvedValue({ close: vi.fn() })
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } })
+  vi.stubGlobal('AudioContext', FakeAudioContext)
+  vi.stubGlobal('WebSocket', FakeSocket)
+  const events = vi.fn()
+  const transport = new GeminiWebSocketTransport()
+  const configured = { ...grant, language: 'pt' }
+  const connected = transport.connect(configured, events)
+  await Promise.resolve()
+  const ws = FakeSocket.instance
+  const send = (message: unknown) => ws.onmessage!({ data: JSON.stringify(message) })
+  const content = (value: unknown) => send({ serverContent: value })
+  const chunk = { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AAA=' } }] } }
+  try {
+    ws.onopen!()
+    expect(JSON.parse(ws.send.mock.calls[0]![0]).setup.inputAudioTranscription).toEqual({ languageCodes: ['pt'] })
+    await send({ setupComplete: {} })
+    await connected
+    const [output, input] = FakeAudioContext.instances
+    const capture = (rms: number) => input!.processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(rms) } })
+    await content(chunk)
+    const source = output!.createBufferSource.mock.results[0]!.value
+    output!.playbackRms = 0.25
+    capture(0.06)
+    const audio = JSON.parse(ws.send.mock.lastCall![0]).realtimeInput.audio.data
+    expect(Buffer.from(audio, 'base64').every((byte) => byte === 0)).toBe(true)
+    expect(source.stop).not.toHaveBeenCalled()
+    await content({ inputTranscription: { text: 'Background audio', finished: true } })
+    expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'transcript', role: 'user' }))
+    capture(0.3)
+    expect(source.stop).toHaveBeenCalledOnce()
+    await content({ inputTranscription: { text: 'Agora pode falar.', finished: true } })
+    expect(events).toHaveBeenCalledWith({ type: 'transcript', role: 'user', text: 'Agora pode falar.', final: true })
   } finally {
     transport.disconnect()
     await vi.runAllTimersAsync()

@@ -135,6 +135,17 @@ describe('a request concludes when its work does', () => {
     expect(result.remaining).toEqual([])
   })
 
+  it('reads a finished thread reply even before the work view has caught up', () => {
+    const request = { ...p, threadId: 'channel-thread' }
+    const final = { ...reply('final', 'The service is active and the logs are clear.', 'done', 2_000), threadId: request.threadId }
+    final.run = { ...final.run!, voiceFinal: true }
+    const later = { ...reply('other', 'Still checking the second request.', 'done', 3_000), threadId: request.threadId }
+    later.run = { ...later.run!, replyTo: 'second-request' }
+    const result = checkPending([request], { 'dm-nina': [final, later] }, name, 4_000, new Set(), () => 'working')
+    expect(result.notes).toEqual([expect.stringContaining('The service is active and the logs are clear.')])
+    expect(result.remaining).toEqual([])
+  })
+
   it('reads the Tuca’s spoken reply only after the associated job ends', () => {
     const progress = reply('progress', 'Working on it.', 'done', 24_000)
     const final = reply('final', 'Long written response; only in chat.', 'done', 26_000)

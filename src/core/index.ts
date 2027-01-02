@@ -883,7 +883,8 @@ interface VoiceCall {
   useTuca: boolean
   threadId?: string
   touchedAt: number
-  turns: string[]
+  turn?: string
+  request?: { id?: string; controller: AbortController; status: 'preparing' | 'cancelled' | 'already_dispatched' }
 }
 const voiceCalls = new Map<string, VoiceCall>()
 const VOICE_CALL_EXPIRY_MS = 30 * 60_000
@@ -2018,10 +2019,13 @@ const runner = new Runner({
   // Once the reply it ended with is written down.
   workEnded: (job) => {
     const request = db.message(job.id)
-    if (request?.voiceRelayFrom) {
-      const agentId = db.conversation(request.conversationId)?.name
+    if (request && (request.voiceRelayFrom || request.voiceRelayBrief?.original)) {
+      const agentId = request.voiceRelayFrom ? db.conversation(request.conversationId)?.name : request.voiceRelayBrief?.agentId
+      const threadId = request.threadId ?? request.id
       const final = db.repliesOfJob(job.id, job.createdAt).findLast((m) =>
-        m.conversationId === request.conversationId && m.author.kind === 'agent' && m.author.id === agentId && m.run && !m.run.delegation && m.run.status !== 'working'
+        m.conversationId === request.conversationId && (request.voiceRelayFrom || m.threadId === threadId) &&
+        m.author.kind === 'agent' && (!agentId || m.author.id === agentId) &&
+        m.run && !m.run.delegation && m.run.status !== 'working'
       )
       if (final?.run) {
         const message: Message = { ...final, run: { ...final.run, voiceFinal: true } }
@@ -4732,7 +4736,7 @@ const api: Handlers = {
     const root = anchor?.threadId ? db.message(anchor.threadId) : anchor
     const thread = anchor?.conversationId === convId && root?.conversationId === convId && people.visibleAt(ctx.person, root) ? root.id : undefined
     if (threadId && !thread) throw new Error(L('core.realtime.relayUnavailable'))
-    voiceCalls.set(sessionId, { personId: ctx.person.id, conversationId: convId, useTuca, threadId: thread, touchedAt: now, turns: [] })
+    voiceCalls.set(sessionId, { personId: ctx.person.id, conversationId: convId, useTuca, threadId: thread, touchedAt: now })
     return { ...session, openRequests, sessionId }
   },
 
@@ -4759,7 +4763,13 @@ const api: Handlers = {
     const call = cleanSession ? voiceCalls.get(cleanSession) : undefined
     if (call && call.personId === ctx.person.id && call.conversationId === conversationId) {
       call.touchedAt = Date.now()
-      if (role === 'user') call.turns.push(id)
+      if (role === 'user') {
+        if (/^(?:cancel(?:a|e|ar)?(?: (?:o|esse) (?:pedido|envio))?|cancel (?:it|that|the request))[.!?]*$/iu.test(clean)) {
+          cancelVoiceRequest(call)
+        } else {
+          call.turn = id
+        }
+      }
     }
     emit({ type: 'message', message: msg })
     return { id }
@@ -4770,6 +4780,7 @@ const api: Handlers = {
     const call = voiceCalls.get(sessionId)
     if (!call || call.personId !== ctx.person.id || call.conversationId !== conversationId) return
     const last = db.finishVoiceSession(conversationId, sessionId, Date.now())
+    cancelVoiceRequest(call)
     voiceCalls.delete(sessionId)
     // Only the transcript's metadata changed. It counts as no new message or notification.
     if (last) hub.emit({ type: 'message', message: last })
@@ -5818,22 +5829,32 @@ function bg(p: Promise<unknown>, what: string): void {
 // The last line of defense, for one that slipped through: logged, the core goes on.
 process.on('unhandledRejection', (e) => console.error('[core] unhandled rejection', e))
 
+function cancelVoiceRequest(call: VoiceCall, id?: string): RealtimeToolResult {
+  const request = call.request
+  if (id !== undefined && request?.id !== id) return { ok: true, output: { status: 'nothing_pending' } }
+  if (id === undefined) call.turn = undefined
+  if (!request) return { ok: true, output: { status: 'nothing_pending' } }
+  if (request.status === 'preparing') {
+    request.status = 'cancelled'
+    request.controller.abort()
+  }
+  return { ok: true, output: { status: request.status } }
+}
+
 // The voice call stays attached to where it started, even if the person navigates elsewhere.
-async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, ctx: Ctx): Promise<RealtimeToolResult> {
+async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, ctx: Ctx, callId?: string): Promise<RealtimeToolResult> {
   const conv = db.conversation(call.conversationId)
   if (!conv || conv.archived) return { ok: false, error: L('core.realtime.relayUnavailable') }
   if (settings().paused) return { ok: false, error: L('core.runs.agentsArePausedNoOneAnswers') }
-  const transcript = call.turns.splice(0)
-  const lines = transcript.flatMap((id) => {
-    const line = db.message(id)
-    return line && people.visibleAt(ctx.person, line) ? [line] : []
-  })
-  lines.sort((a, b) => a.at - b.at)
-  const original = lines.map((line) => line.text).join('\n\n')
-  if (!original) return { ok: false, error: L('core.realtime.noRelayTranscript') }
+  if (call.request?.status === 'preparing') return { ok: false, error: L('core.realtime.requestPreparing') }
+  const line = call.turn ? db.message(call.turn) : undefined
+  if (!line || !people.visibleAt(ctx.person, line)) return { ok: false, error: L('core.realtime.noRelayTranscript') }
+  const original = line.text
+  const request: NonNullable<VoiceCall['request']> = { id: callId, controller: new AbortController(), status: 'preparing' }
+  call.request = request
+  call.turn = undefined
 
   // Keep the same transcript available if selection fails before anything was written.
-  let sent = false
   try {
     const visible = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived)
     const dmAgent = conv.kind === 'dm' ? visible.find((a) => a.id === conv.name) : undefined
@@ -5860,7 +5881,8 @@ async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, 
       if (!model) return { ok: false, error: L('core.realtime.relayUnavailable') }
       const cwd = join(dataDir, 'agents', '_voice-router')
       mkdirSync(cwd, { recursive: true })
-      const plan = await planVoiceRequest(engineImpls[model.engine], model.id, cwd, members, original.slice(-20_000), brief)
+      const plan = await planVoiceRequest(engineImpls[model.engine], model.id, cwd, members, original, brief, request.controller.signal)
+      if (request.status === 'cancelled') return { ok: true, output: { status: 'cancelled' } }
       if (!plan) return { ok: false, error: L('core.realtime.relayUnavailable') }
       agent = plan.agent
       revision = plan.text
@@ -5899,15 +5921,12 @@ async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, 
     })
     bg(posting, 'realtimePostRequest')
     if (!db.messageConversation(id)) return { ok: false, error: L('core.realtime.relayUnavailable') }
-    sent = true
+    request.status = 'already_dispatched'
     const threadId = root?.id ?? id
     call.threadId = threadId
-    const last = lines.at(-1)
-    if (last) {
-      const voiceRequest = { conversationId: conv.id, messageId: id, ...(root ? { threadId } : {}) }
-      db.setVoiceRequest(last.id, voiceRequest)
-      hub.emit({ type: 'message', message: { ...last, voiceRequest } })
-    }
+    const voiceRequest = { conversationId: conv.id, messageId: id, threadId }
+    db.setVoiceRequest(line.id, voiceRequest)
+    hub.emit({ type: 'message', message: { ...line, voiceRequest } })
 
     const targetName = dmAgent?.name ?? (conv.label || '#' + conv.name)
     return {
@@ -5915,13 +5934,19 @@ async function postVoiceRequest(call: VoiceCall, args: Record<string, unknown>, 
       output: { status: 'dispatched', message_id: id, conversation_id: conv.id, thread_id: threadId, target: agent?.name ?? targetName },
       dispatched: [{ messageId: id, conversationId: conv.id, threadId, targetName, ...(agent ? { agentId: agent.id, agentName: agent.name } : {}) }]
     }
+  } catch (err) {
+    if (request.controller.signal.aborted) return { ok: true, output: { status: 'cancelled' } }
+    throw err
   } finally {
-    if (!sent) call.turns.unshift(...transcript)
+    if (request.status === 'preparing') {
+      call.request = undefined
+      call.turn ??= line.id
+    }
   }
 }
 
 // Tools run as the person on the call, inside core/realtime/voice-tools.ts. Only the tool name and outcome go in the log.
-async function voiceTool({ conversationId, name, args, sessionId }: Params<'realtimeCallTool'>, ctx: Ctx): Promise<RealtimeToolResult> {
+async function voiceTool({ conversationId, name, args, sessionId, callId }: Params<'realtimeCallTool'>, ctx: Ctx): Promise<RealtimeToolResult> {
   reach(ctx, conversationId)
   const call = sessionId ? voiceCalls.get(sessionId) : undefined
   if (sessionId && (!call || call.personId !== ctx.person.id || call.conversationId !== conversationId)) {
@@ -5932,9 +5957,14 @@ async function voiceTool({ conversationId, name, args, sessionId }: Params<'real
   const visibleAgents = agentsFor(db, ctx.person, db.agents()).filter((a) => !a.archived && a.kind !== 'tuca')
 
   try {
+    if (name === 'cancel_voice_request') {
+      return call
+        ? cancelVoiceRequest(call, typeof args['call_id'] === 'string' ? args['call_id'] : undefined)
+        : { ok: false, error: L('core.realtime.callExpired') }
+    }
     if (name === 'relay_to_tuca' || name === 'send_message') {
       if ((name === 'relay_to_tuca') !== useTuca) return { ok: false, error: L('core.realtime.toolUnavailable') }
-      return call ? await postVoiceRequest(call, args, ctx) : { ok: false, error: L('core.realtime.callExpired') }
+      return call ? await postVoiceRequest(call, args, ctx, callId) : { ok: false, error: L('core.realtime.callExpired') }
     }
     return await runVoiceTool(
       { conversationId, name, args },
